@@ -200,12 +200,37 @@ the same scale as the book ($1,000 × 50 instead of $5k–20k × 100).
     python run.py --scenario stress  --steps 600 --seed 0
     python run.py --scenario replay-extreme --steps 299 --seed 0
     python sanity.py            # stylized facts + power check
-    python -m pytest tests/ -q  # 63 tests
+    python readiness.py         # is the harness fit to run agents?
+    python -m pytest tests/ -q  # 118 tests
 
 The replay scenario starts 300 minutes into the stored 2025-10-10 path (the worst
 minute there is 558, near the end of the window), so its length must satisfy
 `steps <= 599 - replay_offset`. A replay run is identical for every seed — the
 path is data — so vary seeds to study trader randomness, not the price path.
+
+## Agent failures are contained, and recorded
+
+An LLM agent is a network call wearing a trader's clothes: it times out, it
+returns prose where a list was expected, it occasionally emits an order for
+somebody else's account. Scripted bots do none of that, so the loop that drove
+them had no defences, and one raised exception at minute 50 of 600 destroyed
+the whole run and everything it had cost.
+
+`harness.collect_actions` contains that. But the containment is the lesser
+half. **A failed agent turn and a deliberate hold produce identical actions**,
+so without a record they are the same event in the results: an experiment whose
+treatment arm quietly failed 30% of the time would report that LLM agents trade
+less than scripted ones, and nothing in the output would say otherwise. Every
+failure is therefore recorded with its step, account, kind and reason, and
+`summarize_run(ex, pop)` puts the rate beside the result.
+
+Four kinds are caught: `raised` (any exception), `not_a_list` (prose, None-like
+junk, anything not iterable), `bad_action` (an iterable of the wrong things),
+and `wrong_account` (an order for a slot the agent does not hold, which would
+break replace-not-add silently). `run(..., on_agent_error="raise")` turns
+containment off for debugging.
+
+**Check `population.failure_rate()` before reading any treatment effect.**
 
 ## Plugging in LLM agents (Phase 1)
 

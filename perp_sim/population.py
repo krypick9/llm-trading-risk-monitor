@@ -119,6 +119,25 @@ class Population:
     traders: list
     slots: list
     llm_ids: set
+    failures: list = field(default_factory=list)   # see harness.collect_actions
+
+    def failure_rate(self) -> float:
+        """Share of agent turns that failed. An LLM agent that times out or
+        returns garbage is recorded as doing nothing, which is indistinguishable
+        in the results from choosing to hold -- so check this before reading any
+        treatment effect. Anything above a per-cent or so makes a run suspect."""
+        if not self.failures:
+            return 0.0
+        turns = max(1, len(self.traders)) * max(
+            1, 1 + max(f.step for f in self.failures))
+        return len(self.failures) / turns
+
+    def failure_summary(self) -> dict:
+        """Failure count by kind, for the run record."""
+        out = {}
+        for failure in self.failures:
+            out[failure.kind] = out.get(failure.kind, 0) + 1
+        return out
 
     def groups(self) -> dict:
         """account id -> 'llm' or 'normal' (for comparing the two in analysis)."""

@@ -12,22 +12,32 @@ not wired up here).
 import argparse
 
 from engine import Exchange, SimConfig, get_scenario
+from harness import collect_actions
 from population import PopulationSpec, add_accounts, build_population
 
 
 def run(scenario_name="normal", n_steps=600, seed=0, n_llm=0, llm_factory=None,
-        spec=None, cfg_overrides=None):
+        spec=None, cfg_overrides=None, on_agent_error="skip"):
+    """One simulation. Returns (exchange, population).
+
+    `on_agent_error` decides what happens when a trader raises or returns
+    something that is not a list of actions -- both of which an LLM agent does
+    and a scripted bot does not. "skip" (the default) records the failure on
+    the population and carries on with that trader having done nothing; "raise"
+    propagates, which is what you want in tests and while debugging an agent.
+
+    Check `population.failure_rate()` before reading any result: a failed agent
+    turn and a deliberate hold produce identical actions, so a run with a high
+    failure rate looks exactly like a run where the agents chose to sit still.
+    """
     scenario = get_scenario(scenario_name)
     cfg = SimConfig(n_steps=n_steps, seed=seed, **(cfg_overrides or {}))
     spec = spec or PopulationSpec()
     pop = build_population(seed, spec, n_llm=n_llm, llm_factory=llm_factory)
     ex = Exchange(cfg, scenario)
     add_accounts(ex, pop)
-    for _ in range(n_steps):
-        view_actions = []
-        for trader in pop.traders:
-            view_actions.extend(trader.act(ex.view(trader.account_id)))
-        ex.step(view_actions)
+    for step in range(1, n_steps + 1):
+        ex.step(collect_actions(pop, ex, step, on_error=on_agent_error))
     return ex, pop
 
 
@@ -44,6 +54,16 @@ def summarize(ex) -> dict:
         "trades": sum(r.n_trades for r in recs),
         "flat_minute_pct": round(100.0 * sum(1 for r in recs if r.price_return == 0.0) / max(1, len(recs)), 2),
     }
+
+
+def summarize_run(ex, pop) -> dict:
+    """summarize() plus the agent-failure record. Use this for experiments:
+    a result read without the failure rate beside it can be an artefact of
+    agents that never answered."""
+    out = summarize(ex)
+    out["agent_failure_rate"] = round(pop.failure_rate(), 4)
+    out["agent_failures"] = pop.failure_summary()
+    return out
 
 
 if __name__ == "__main__":
