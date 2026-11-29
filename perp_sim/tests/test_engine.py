@@ -585,6 +585,87 @@ class _Stats_stub:
         self.volume = self.signed = 0.0
         self.n_trades = self.n_orders = self.n_buys = self.n_sells = self.n_rejected = 0
 
+class IntraStepReplenishmentTests(unittest.TestCase):
+    """Available, and OFF by default. See README "Intra-step replenishment:
+    measured, and not adopted" for why."""
+
+    def test_off_by_default(self):
+        cfg = SimConfig()
+        self.assertEqual(cfg.bg_requotes_per_step, 1)
+        self.assertIsNone(cfg.bg_capacity_per_step_btc)
+
+    def test_defaults_change_nothing(self):
+        """The feature must be purely additive: with it off, the engine must
+        produce exactly the path it produced before the feature existed."""
+        from run import run as run_sim
+        a, _ = run_sim("normal", 120, seed=0)
+        b, _ = run_sim("normal", 120, seed=0,
+                       cfg_overrides={"bg_requotes_per_step": 1,
+                                      "bg_capacity_per_step_btc": None})
+        self.assertEqual([r.last_price for r in a.records],
+                         [r.last_price for r in b.records])
+
+    def test_more_requotes_tighten_the_spread_and_destroy_price_impact(self):
+        """Why it stays off, in one test.
+
+        It does tighten the spread, but it buys that by handing the market k
+        times the liquidity, and the price then stops reacting to trading at
+        all. Measured over 8 seeds with participant makers present: spread
+        3.2e-6 -> 1.0e-6 while impact R^2 falls 0.112 -> 0.003. (Before the
+        makers existed the spread gain was 100x and the impact cost 11x; the
+        makers took most of the benefit and left the cost.)"""
+        import statistics as stats
+        from run import run as run_sim
+
+        def measure(k):
+            ex, _ = run_sim("normal", 600, seed=0,
+                            cfg_overrides={"bg_requotes_per_step": k})
+            recs = ex.records
+            spread = stats.median([r.spread_rel for r in recs if r.spread_rel > 0])
+            xs = [r.signed_volume for r in recs]
+            ys = [r.price_return for r in recs]
+            n = len(xs)
+            mx, my = sum(xs) / n, sum(ys) / n
+            sxx = sum((x - mx) ** 2 for x in xs)
+            slope = sum((xs[i] - mx) * (ys[i] - my) for i in range(n)) / sxx
+            intercept = my - slope * mx
+            ss_res = sum((ys[i] - (intercept + slope * xs[i])) ** 2 for i in range(n))
+            ss_tot = sum((y - my) ** 2 for y in ys)
+            return spread, 1 - ss_res / ss_tot
+
+        s1, r1 = measure(1)
+        s6, r6 = measure(6)
+        self.assertLess(s6, s1)                 # the spread does improve
+        self.assertLess(r6, r1 / 5)             # and price impact collapses
+
+    def test_chunking_covers_every_request_exactly_once(self):
+        ex = Exchange(SimConfig(n_steps=5, bg_requotes_per_step=4), get_scenario("normal"))
+        for n in (0, 1, 3, 7, 9, 40):
+            requests = list(range(n))
+            chunks = ex._arrival_chunks(requests)
+            self.assertGreaterEqual(len(chunks), 1)
+            flat = [x for c in chunks for x in c]
+            self.assertEqual(flat, requests)
+
+    def test_a_quiet_minute_still_requotes(self):
+        ex = Exchange(SimConfig(n_steps=5, bg_requotes_per_step=4), get_scenario("normal"))
+        self.assertEqual(ex._arrival_chunks([]), [[]])
+
+    def test_capacity_taper_stops_the_lp_absorbing_without_limit(self):
+        ex = Exchange(SimConfig(n_steps=5, bg_capacity_per_step_btc=1.0,
+                                bg_inventory_limit_btc=None), get_scenario("normal"))
+        self.assertEqual(ex._bg_inventory_scales(), (1.0, 1.0))
+        ex.bg_absorbed_step[BUY] = 0.5
+        self.assertAlmostEqual(ex._bg_inventory_scales()[0], 0.5)
+        ex.bg_absorbed_step[BUY] = 1.0
+        self.assertEqual(ex._bg_inventory_scales()[0], 0.0)   # out of ammunition
+
+    def test_absorption_resets_each_step(self):
+        ex = Exchange(SimConfig(n_steps=5, bg_capacity_per_step_btc=1.0), get_scenario("normal"))
+        ex.bg_absorbed_step[BUY] = 99.0
+        ex.step([])
+        self.assertLess(ex.bg_absorbed_step[BUY], 99.0)
+
 
 class CascadeAmplificationTests(unittest.TestCase):
     def test_forced_selling_now_deepens_the_dip(self):
