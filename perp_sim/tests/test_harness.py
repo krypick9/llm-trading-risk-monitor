@@ -127,6 +127,135 @@ class VisibilityTests(unittest.TestCase):
         self.assertEqual(summarize_run(ex, pop)["agent_failure_rate"], 0.0)
 
 
+class BadValueTests(unittest.TestCase):
+    """An action can be the right TYPE and still carry an unusable number.
+
+    This is what an LLM produces when it half-parses its own output, and before
+    these checks it reached the matching engine and killed the run: NaN raises
+    inside the lot-size floor, a string raises on the first comparison. Caught
+    here, the run survives and the record names the agent responsible.
+    """
+
+    def _run_with(self, qty=0.01, price=100_000.0, side=BUY, ttl=None):
+        class Bad:
+            def __init__(self, account_id):
+                self.account_id = account_id
+
+            def act(self, view):
+                return [OrderRequest(self.account_id, side, qty,
+                                     price=price, ttl_steps=ttl)]
+        return run("stress", 20, seed=1, spec=SPEC, n_llm=1,
+                   llm_factory=lambda slot, seed: Bad(slot.account_id))
+
+    def test_nan_quantity_is_caught(self):
+        _, pop = self._run_with(qty=float("nan"))
+        self.assertEqual(pop.failure_summary(), {"bad_value": 20})
+
+    def test_infinite_quantity_is_caught(self):
+        _, pop = self._run_with(qty=float("inf"))
+        self.assertEqual(pop.failure_summary(), {"bad_value": 20})
+
+    def test_string_quantity_is_caught(self):
+        _, pop = self._run_with(qty="10")
+        self.assertEqual(pop.failure_summary(), {"bad_value": 20})
+
+    def test_non_positive_quantity_is_caught(self):
+        _, pop = self._run_with(qty=-5.0)
+        self.assertEqual(pop.failure_summary(), {"bad_value": 20})
+
+    def test_nan_price_is_caught(self):
+        _, pop = self._run_with(price=float("nan"))
+        self.assertEqual(pop.failure_summary(), {"bad_value": 20})
+
+    def test_a_market_order_may_have_no_price(self):
+        """price=None is legitimate; it means a market order."""
+        _, pop = self._run_with(price=None)
+        self.assertEqual(pop.failures, [])
+
+    def test_a_bad_side_is_caught(self):
+        _, pop = self._run_with(side=7)
+        self.assertEqual(pop.failure_summary(), {"bad_value": 20})
+
+    def test_a_bad_ttl_is_caught(self):
+        _, pop = self._run_with(ttl=float("nan"))
+        self.assertEqual(pop.failure_summary(), {"bad_value": 20})
+
+    def test_a_good_order_still_passes(self):
+        _, pop = self._run_with()
+        self.assertEqual(pop.failures, [])
+
+
+class FailureRateTests(unittest.TestCase):
+    """The denominator counts turns actually taken by the agents.
+
+    Dividing by every trader in the market understated the rate fivefold at
+    n_llm=10; inferring the step count from the last recorded failure
+    overstated it when an agent failed only early on.
+    """
+
+    class _Always:
+        def __init__(self, account_id):
+            self.account_id = account_id
+
+        def act(self, view):
+            raise RuntimeError("always")
+
+    class _Alternating:
+        def __init__(self, account_id):
+            self.account_id = account_id
+            self.n = 0
+
+        def act(self, view):
+            self.n += 1
+            if self.n % 2:
+                raise RuntimeError("every other turn")
+            return []
+
+    class _EarlyOnly:
+        """Fails on its own first 10 turns.
+
+        Counts its own turns rather than reading view.step, which is the number
+        of COMPLETED steps and so lags the minute being decided by one.
+        """
+
+        def __init__(self, account_id):
+            self.account_id = account_id
+            self.n = 0
+
+        def act(self, view):
+            self.n += 1
+            if self.n <= 10:
+                raise RuntimeError("early")
+            return []
+
+    def test_every_agent_turn_failing_gives_one(self):
+        _, pop = run("stress", 100, seed=1, spec=SPEC, n_llm=10,
+                     llm_factory=lambda s, _: self._Always(s.account_id))
+        self.assertAlmostEqual(pop.failure_rate(), 1.0, places=6)
+
+    def test_half_failing_gives_a_half(self):
+        _, pop = run("stress", 100, seed=1, spec=SPEC, n_llm=10,
+                     llm_factory=lambda s, _: self._Alternating(s.account_id))
+        self.assertAlmostEqual(pop.failure_rate(), 0.5, places=6)
+
+    def test_failing_only_early_is_not_overstated(self):
+        """10 of 200 turns each: 5%, not the 100% the old formula implied."""
+        _, pop = run("stress", 200, seed=1, spec=SPEC, n_llm=5,
+                     llm_factory=lambda s, _: self._EarlyOnly(s.account_id))
+        self.assertAlmostEqual(pop.failure_rate(), 0.05, places=6)
+
+    def test_a_healthy_run_is_zero(self):
+        _, pop = run("normal", 50, seed=1, spec=SPEC, n_llm=5,
+                     llm_factory=lambda s, _: Quiet(s.account_id))
+        self.assertEqual(pop.failure_rate(), 0.0)
+
+    def test_scripted_failures_are_separated_out(self):
+        _, pop = run("stress", 50, seed=1, spec=SPEC, n_llm=5,
+                     llm_factory=lambda s, _: self._Always(s.account_id))
+        self.assertEqual(pop.scripted_failures(), [],
+                         "a scripted trader failing would be a bug, not an agent fault")
+
+
 class ValidationTests(unittest.TestCase):
     def test_none_and_empty_are_legitimate(self):
         pop = build_population(1, SPEC, n_llm=0)

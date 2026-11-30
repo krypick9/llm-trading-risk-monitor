@@ -68,6 +68,10 @@ class OwnView:
 
 @dataclass
 class MarketView:
+    # Note for agent authors: `step` is the number of COMPLETED steps, so an
+    # agent deciding what to do in minute 1 sees step = 0. The step recorded
+    # against an agent failure is the minute being decided, so the two differ
+    # by one. Count your own turns if you need an unambiguous counter.
     step: int
     minute: float
     index_price: float

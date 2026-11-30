@@ -120,17 +120,32 @@ class Population:
     slots: list
     llm_ids: set
     failures: list = field(default_factory=list)   # see harness.collect_actions
+    turns: dict = field(default_factory=dict)      # account id -> times act() was called
 
     def failure_rate(self) -> float:
-        """Share of agent turns that failed. An LLM agent that times out or
-        returns garbage is recorded as doing nothing, which is indistinguishable
-        in the results from choosing to hold -- so check this before reading any
-        treatment effect. Anything above a per-cent or so makes a run suspect."""
+        """Share of SWAPPED-IN agents' turns that failed.
+
+        An LLM agent that times out or returns garbage is recorded as doing
+        nothing, which is indistinguishable in the results from choosing to
+        hold -- so check this before reading any treatment effect. Anything
+        above a per-cent or so makes a run suspect.
+
+        The denominator counts turns actually taken by the accounts that could
+        fail, not every trader in the market. Dividing by all 50 understated
+        the rate fivefold at n_llm=10; inferring the step count from the last
+        recorded failure overstated it when an agent failed only early on.
+        Both are avoided by counting turns as they happen.
+        """
         if not self.failures:
             return 0.0
-        turns = max(1, len(self.traders)) * max(
-            1, 1 + max(f.step for f in self.failures))
-        return len(self.failures) / turns
+        accounts = self.llm_ids or set(self.turns)
+        taken = sum(count for account, count in self.turns.items() if account in accounts)
+        return len(self.failures) / taken if taken else 0.0
+
+    def scripted_failures(self) -> list:
+        """Failures from accounts no agent holds. Should always be empty; any
+        entry here is a bug in a scripted trader, not an agent fault."""
+        return [f for f in self.failures if f.account_id not in self.llm_ids]
 
     def failure_summary(self) -> dict:
         """Failure count by kind, for the run record."""

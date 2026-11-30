@@ -23,7 +23,9 @@ Two rules here, and the second matters more than the first:
 `on_error="raise"` turns rule 1 off, for tests and for debugging an agent.
 """
 
+import math
 from dataclasses import dataclass
+from numbers import Real
 
 from engine import CancelAll, OrderRequest
 
@@ -32,8 +34,29 @@ from engine import CancelAll, OrderRequest
 class AgentFailure:
     step: int
     account_id: str
-    kind: str          # "raised" | "not_a_list" | "bad_action" | "wrong_account"
+    kind: str          # see _validate for the list
     detail: str
+
+
+def _bad_number(value, name, *, allow_none=False, positive=True):
+    """Why `value` is not a usable number, or None if it is.
+
+    An action can be the right TYPE and still carry a quantity of NaN, a
+    string, or infinity -- which is exactly what an LLM produces when it
+    half-parses its own output. Those reach the matching engine and kill the
+    run: NaN raises inside the lot-size floor, a string raises on the first
+    comparison. Checking them here means the run survives AND the record says
+    which agent did it, which a try/except around the engine would not.
+    """
+    if value is None:
+        return None if allow_none else f"{name} is None"
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return f"{name} is {type(value).__name__}, expected a number"
+    if not math.isfinite(float(value)):
+        return f"{name} is {value}"
+    if positive and float(value) <= 0:
+        return f"{name} is {value}, expected a positive number"
+    return None
 
 
 def _validate(actions, account_id):
@@ -50,6 +73,14 @@ def _validate(actions, account_id):
             # the replace-not-add design silently
             return "wrong_account", (f"act() returned an action for {action.account_id!r}, "
                                      f"but this agent holds {account_id!r}")
+        if isinstance(action, OrderRequest):
+            if action.side not in (1, -1):
+                return "bad_value", f"side is {action.side!r}, expected 1 or -1"
+            for detail in (_bad_number(action.qty, "qty"),
+                           _bad_number(action.price, "price", allow_none=True),
+                           _bad_number(action.ttl_steps, "ttl_steps", allow_none=True)):
+                if detail:
+                    return "bad_value", detail
     return None, ""
 
 
@@ -61,6 +92,7 @@ def collect_actions(population, exchange, step: int, on_error: str = "skip") -> 
     actions = []
     for trader in population.traders:
         account_id = trader.account_id
+        population.turns[account_id] = population.turns.get(account_id, 0) + 1
         try:
             got = trader.act(exchange.view(account_id))
         except Exception as exc:                      # noqa: BLE001 - any agent fault

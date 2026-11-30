@@ -110,12 +110,12 @@ agent experiment.**
 
 Current output (5 seeds / 3 seeds):
 
-    A. fat tails      kurtosis   = 14.19  PASS   (real BTC ~10.6)
-       vol clustering sq-ret ACF1= 0.338  PASS   (real ~0.275)
+    A. fat tails      kurtosis   = 10.14  PASS   (real BTC ~10.6)
+       vol clustering sq-ret ACF1= 0.267  PASS   (real ~0.275)
        price impact   slope      > 0      PASS
-       volume varies  coeff of var= 1.00  PASS   (real ~1.0)
-       volume ~ |ret| correlation = 0.40  PASS   (>0)
-       impact R^2     (info)      = 0.120         (real 0.36)
+       volume varies  coeff of var= 1.05  PASS   (real ~1.0)
+       volume ~ |ret| correlation = 0.38  PASS   (>0)
+       impact R^2     (info)      = 0.105         (real 0.36)
     B.  median lev  accts liq  liq steps  max/step   bad debt
                  2        0.0        0.0       0.0          0
                  3        0.0        0.0       0.0          0
@@ -464,9 +464,9 @@ tail that keeps a cascade representable.
 | median spread | 1.2e-4 (138x) | **3.2e-6 (3.7x)** | 8.8e-7 |
 | flat minutes | 1.3% | **5.8%** | 3.8% |
 | volume coeff of variation | 1.12 | **1.00** | ~1.0 |
-| hourly volatility | 0.00513 | **0.00458** | 0.00260 |
+| hourly volatility | 0.00513 | **0.00357** | 0.00260 |
 | near depth | 0.403 | 0.397 | 0.49 |
-| kurtosis | 12.7 | 14.2 | 10.6 |
+| kurtosis | 12.7 | **11.0** | 10.6 |
 | vol clustering ACF1 | 0.323 | 0.338 | 0.275 |
 | **price-impact R²** | **0.194** | **0.120** | 0.360 |
 
@@ -637,6 +637,39 @@ revisiting, because the spread cost of once-a-minute re-quoting is real.
 
 Both dials stay in the code, documented and tested, so the comparison can be
 re-run rather than re-derived.
+
+## Realised volatility is centred, not the multiplier
+
+Found in team review. The index volatility multiplier was centred so
+`E[multiplier] = 1`, which looks right and is not. Returns have variance
+`sigma^2 x E[M^2]`, and that centring leaves `E[M^2] = exp(vov^2)` — so
+**realised** volatility came out `exp(vov^2/2)` too high: 1.28x at vov=0.7 and
+1.50x at vov=0.9.
+
+`sigma_hourly` is measured from real BTC as a realised volatility, so the
+simulator has to reproduce it as one. Subtracting the whole `vov^2` gives
+`E[M^2] = 1`.
+
+Verified by decomposition, index realised volatility over nominal sigma:
+
+| scenario | as shipped | clustering off | no jumps | diffusion only |
+|---|---|---|---|---|
+| normal | 1.16x | 1.20x | 1.00x | 1.01x |
+| stress | 3.92x | 3.92x | 3.91x | 1.01x |
+
+Clustering now contributes nothing (1.16 vs 1.20 is noise), and pure diffusion
+lands on 1.00x. The residual in `normal` is the jump process, which is intended
+— `sigma_hourly` is the diffusive component and jumps add variance on top.
+
+**`stress` is a separate matter.** Its 3.92x is entirely the scheduled −5%
+shock: one enormous return inside the measurement window. `sigma_hourly` does
+not describe that scenario's realised volatility at all. It is one more reason
+to prefer `replay-extreme`, which carries a real crash instead of an invented
+one.
+
+Downstream, this was the largest remaining fidelity gap. Hourly volatility
+0.0046 → 0.0036 (1.8x → 1.37x real), kurtosis 14.3 → 11.0 (real 10.6) and
+volatility clustering to 0.267 (real 0.275).
 
 ### Reach sets the maximum representable cascade depth
 

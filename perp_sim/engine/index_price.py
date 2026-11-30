@@ -46,8 +46,17 @@ class IndexPriceProcess:
         if rho <= 0 or vov <= 0:
             return 1.0
         self.vol_state = rho * self.vol_state + math.sqrt(1 - rho ** 2) * self.rng.gauss(0.0, 1.0)
-        # exp of the latent state, centred so E[multiplier] = 1 (level unchanged)
-        return math.exp(vov * self.vol_state - 0.5 * vov ** 2)
+        # Centred on the VARIANCE, not on the multiplier.
+        #
+        # The obvious centring, exp(vov*Z - vov^2/2), gives E[multiplier] = 1 --
+        # but the multiplier is not what `sigma_hourly` names. Returns have
+        # variance sigma^2 * E[M^2], and E[M^2] = exp(vov^2) under that
+        # centring, so realised volatility came out exp(vov^2/2) too high:
+        # 1.28x at vov=0.7 and 1.50x at vov=0.9. `sigma_hourly` is measured
+        # from real BTC as a REALISED volatility, so the simulator has to
+        # reproduce it as one. Subtracting the whole vov^2 gives E[M^2] = 1 and
+        # leaves realised volatility at sigma.
+        return math.exp(vov * self.vol_state - vov ** 2)
 
     def next(self, step: int) -> float:
         s, dt = self.scenario, self.cfg.hours_per_step

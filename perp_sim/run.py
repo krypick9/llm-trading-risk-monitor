@@ -63,6 +63,9 @@ def summarize_run(ex, pop) -> dict:
     out = summarize(ex)
     out["agent_failure_rate"] = round(pop.failure_rate(), 4)
     out["agent_failures"] = pop.failure_summary()
+    scripted = pop.scripted_failures()
+    if scripted:
+        out["scripted_failures"] = len(scripted)      # always a bug if present
     return out
 
 

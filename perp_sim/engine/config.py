@@ -115,7 +115,7 @@ class SimConfig:
     # "uniformly thinner" and the two could not be varied separately.
     bg_levels: int = 20                   # levels quoted per side
     bg_level_gap: float = 0.0002          # first gap: 0.02%
-    bg_level_gap_growth: float = 1.18     # geometric growth of the gap -> ~2.9% reach
+    bg_level_gap_growth: float = 1.18     # geometric growth of the gap -> 2.47% reach
     bg_size_decay: float = 0.95           # per-level size multiplier away from the touch
 
     # ---- how much the LP can absorb --------------------------------------
