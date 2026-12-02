@@ -93,11 +93,18 @@ class Counting:
 t0 = time.time()
 run("stress", 600, seed=0, spec=SPEC, n_llm=10, llm_factory=lambda s,_: Counting(s.account_id))
 el = time.time() - t0
-per_full = calls["n"] * (SPEC.m_traders / 10)
-print(f"         {calls['n']:,} agent calls with n_llm=10; a full swap would be {per_full:,.0f}")
+per_full = int(calls["n"] * (SPEC.m_traders / 10))
+print(f"         {calls['n']:,} agent calls at n_llm=10; {per_full:,} at a full swap (n_llm={SPEC.m_traders})")
 print(f"         harness overhead {el:.2f}s per run (excludes any API time)")
+print(f"         {'':<14}{'n_llm=10':>22}{'full swap':>22}")
 for sec, cost in ((1.0, 0.002), (0.5, 0.001)):
-    print(f"         at {sec}s and ${cost}/call: one n_llm=10 run = {calls['n']*sec/60:.0f} min, ${calls['n']*cost:.2f}")
+    rate = f"{sec}s, ${cost}/call"
+    small = f"{calls['n']*sec/60:.0f} min, ${calls['n']*cost:.2f}"
+    whole = f"{per_full*sec/60:.0f} min, ${per_full*cost:.2f}"
+    print(f"         {rate:<14}{small:>22}{whole:>22}")
+print("         minutes are SEQUENTIAL calls; a step's agents can be called concurrently,")
+print("         which cuts wall-clock but not spend. Both columns are ONE run: multiply by")
+print("         seeds x conditions for a grid.")
 check("cost per run is measurable", True)
 
 # ---- 4. determinism -------------------------------------------------------

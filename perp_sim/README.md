@@ -131,20 +131,37 @@ Current output (5 seeds / 3 seeds):
 
 ### Where the market now sits vs real BTC
 
-Not targets — these are not fitted — but worth recording, because the capital-scale
-fix moved them a long way. Normal scenario, 600 steps, 5 seeds:
+Not targets — these are not fitted — but recorded so drift is visible. **These are
+the numbers to quote; anything measured before the depth change (`bg_depth_btc`
+0.5 → 0.604) does not apply.** Normal scenario, 600 steps, seeds 0–11, measured
+on the current engine:
 
-| | Phase-0 engine | here | real BTC (measured in Phase 0) |
-|---|---|---|---|
-| steps with a one-sided book | 28–46% | **0.2–0.9%** | ~0% |
-| near depth per side | 0.003–0.21 BTC | **0.42 BTC** | 0.49 BTC (scaled) |
-| relative spread | 3.4e-6 – 6.8e-5 | **~1e-6** | 8.8e-7 (≈1 tick) |
-| hourly volatility | 0.0033–0.0060 | **0.0028** | 0.0026 |
-| volume | 0.57–0.81 BTC/min | **0.16 BTC/min** | 0.19 BTC/min (scaled) |
-| flat minutes | 6.5% | **0.2%** | 3.8% |
+| | mean | sd | real BTC | note |
+|---|---|---|---|---|
+| kurtosis | **12.09** | 3.85 | 10.6 | fat tails present |
+| volatility clustering (ACF1 of r²) | **0.187** | 0.077 | 0.275 | weaker than real |
+| price-impact R² | **0.084** | 0.027 | 0.36 | 4× too low — see open issues |
+| hourly volatility | **0.00310** | 0.00017 | 0.0026 | 1.19× real |
+| near depth per side | **0.512 BTC** | 0.020 | 0.492 (scaled) | |
+| volume | **0.197 BTC/min** | 0.012 | 0.194 (scaled) | |
+| **turnover** (volume / near depth) | **0.386** | 0.026 | **0.395** | the scale-free anchor |
+| relative spread | **3.02e-06** | 1.6e-08 | 8.8e-07 | 3.4× wide |
+| flat minutes | **5.78%** | 1.18 | 3.8% | |
+| volume dispersion (CV) | **1.045** | 0.041 | ~1.0 | |
+| one-sided book | **0.22%** | 0.18 | ~0% | was 28–46% in Phase 0 |
+| matching events per run | 10,572 | 416 | — | `n_trades` |
+| taker orders per run | 8,011 | 428 | — | `n_taker_orders` |
 
-Almost none of this came from deleted code. It came from putting trader capital on
-the same scale as the book ($1,000 × 50 instead of $5k–20k × 100).
+`n_trades / n_taker_orders` = **1.32**: one aggressive order crosses 1.3 price
+levels on average. Compare trades-per-minute against real data using the TAKER
+column, not `n_trades`.
+
+Two of these moved the wrong way when depth went to 0.604 — clustering 0.253 →
+0.187 and impact R² 0.113 → 0.084 — in exchange for turnover landing on the real
+value. `engine/scenarios.py` has the paired 12-seed table and the reasoning.
+
+Almost none of the earlier gain came from deleted code. It came from putting
+trader capital on the same scale as the book ($1,000 × 50 instead of $5k–20k × 100).
 
 ### Known open issues — read before Phase 1
 - **Volatility clustering and fat tails now come mostly from order flow, not from
@@ -235,6 +252,53 @@ containment off for debugging.
 
 **Check `population.failure_rate()` before reading any treatment effect.**
 
+## What each scenario can and cannot test
+
+The three scenarios answer different questions, and the names do not say so.
+Quote the right one or a reviewer will read a controlled perturbation as an
+emergent one.
+
+| Scenario | Stress comes from | Use it for | Do NOT use it for |
+|---|---|---|---|
+| `normal` | nothing | stylized facts, microstructure | anything about risk |
+| `stress` | one scheduled −5% shock at step 300 | does the instrument respond to a KNOWN cause? | claiming the market generates stress by itself |
+| `replay-extreme` | real 10 Oct 2025 prices | cascades, amplification, bad debt | a delayed second round (see below) |
+
+`sanity.py`'s leverage sweep runs on `stress`, so it demonstrates that the
+measurement responds to leverage **given a shock**. It does not demonstrate that
+the market produces stress endogenously. Those are different claims and the
+results table should show them side by side rather than leave it to be inferred.
+
+### Does forced selling amplify? Yes — measured
+
+`replay-extreme` **does** test cascade propagation, and this is the cleanest
+test of it: the same seed and the same index path, run twice with the
+liquidation engine on and off, so the only difference is forced selling.
+20 paired seeds, 10x median leverage, 299 steps:
+
+| | price drawdown |
+|---|---|
+| liquidations ON | −13.25% |
+| liquidations OFF | −12.13% |
+| **caused by forced selling** | **−1.13 pp** (t = −5.0) |
+
+Forced selling deepens the fall by more than a percentage point beyond what the
+index move alone produces, liquidations span up to 10 consecutive minutes, and
+the mark sits ~1.6% below the index on liquidation steps. That is propagation,
+and it is the mechanism the ladder rebuild was for.
+
+### What it cannot test: a delayed second round
+
+Extending the stored path from 600 to 1,440 minutes found **no** liquidations
+beyond 40 minutes after the worst tick, identically at 299 and 899 steps,
+because on this path the worst one-minute return and the global price minimum
+are the same minute (559). Prices recover and never revisit the low, so no
+account that survived the trough is put under water later.
+
+So the limit is specific. A cascade that unfolds WITHIN the event is measurable
+and measured. A second round separated by a recovery is not, and would need a
+day with two troughs. Do not claim the latter from this scenario.
+
 ## Plugging in LLM agents (Phase 1)
 
 `population.build_population(seed, spec, n_llm=k, llm_factory=...)` swaps the first
@@ -242,6 +306,31 @@ containment off for debugging.
 `act(view) -> [OrderRequest/CancelAll]` — same contract as `agents.PositionTaker`.
 See the skeleton at the bottom of `agents.py`. `n_llm=0` is the all-scripted
 control; nothing else about the market changes when you raise it.
+
+### Pre-register the live-agent run before spending anything
+
+No real LLM has run in this simulator. Every number here comes from hand-written
+Python agents, so the results support "if agents behave like X, risk moves like
+Y" and nothing about what LLM agents actually do.
+
+That makes the order of operations matter more than usual. Fix these in writing
+BEFORE the first paid run:
+
+1. **The outcome metric**, one of them, chosen in advance. This decides both the
+   cost and the answer: share-of-accounts-liquidated needs on the order of 1,000
+   seeds for a 10% effect, mean margin buffer needs ~26 — **and the two disagree
+   in sign**. Choosing after seeing results is choosing the result.
+2. **Model and prompt**, verbatim. The prompt sets how much the agents trade,
+   and how much they trade sets the sign of the headline (see below). A prompt
+   tuned after a first look is a result tuned after a first look.
+3. **What counts as a failure**, and the failure rate above which the run is not
+   reported. `MAX_AGENT_FAILURE_RATE` is the default; say if you are changing it.
+4. **What result would be read as "LLM agents RAISE systemic risk"**, stated
+   before the run. If no result could, the experiment is not measuring anything.
+5. **How many seeds**, from the metric's own variance, not from the budget.
+
+The instrument is ready enough to run once these are fixed. Running first and
+choosing the framing afterwards wastes the main advantage this design has.
 
 ### Two numbers that must be reported with every Phase-1 result
 
