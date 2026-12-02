@@ -110,19 +110,19 @@ agent experiment.**
 
 Current output (5 seeds / 3 seeds):
 
-    A. fat tails      kurtosis   = 10.14  PASS   (real BTC ~10.6)
-       vol clustering sq-ret ACF1= 0.267  PASS   (real ~0.275)
+    A. fat tails      kurtosis   =  9.71  PASS   (real BTC ~10.6)
+       vol clustering sq-ret ACF1= 0.188  PASS   (real ~0.275)
        price impact   slope      > 0      PASS
-       volume varies  coeff of var= 1.05  PASS   (real ~1.0)
-       volume ~ |ret| correlation = 0.38  PASS   (>0)
-       impact R^2     (info)      = 0.105         (real 0.36)
+       volume varies  coeff of var= 1.04  PASS   (real ~1.0)
+       volume ~ |ret| correlation = 0.36  PASS   (>0)
+       impact R^2     (info)      = 0.076         (real 0.36)
     B.  median lev  accts liq  liq steps  max/step   bad debt
                  2        0.0        0.0       0.0          0
                  3        0.0        0.0       0.0          0
-                 5        2.7        2.7       2.7        123
-                 8       12.3        7.0      11.0       1383
-                10       18.3        9.0      15.7       3285
-                15       24.0       10.0      23.7       7722
+                 5        2.0        1.7       1.7          6
+                 8       11.3        4.3       9.3        829
+                10       15.7        6.3      13.7       2377
+                15       23.7        9.3      23.0       6235
                 20       25.7       10.3      25.0      11556
         monotone: True ; levels with liquidations: 5/7 -> PASS
 
@@ -198,15 +198,18 @@ the same scale as the book ($1,000 × 50 instead of $5k–20k × 100).
 
     python run.py --scenario normal  --steps 600 --seed 0 --out run.csv
     python run.py --scenario stress  --steps 600 --seed 0
-    python run.py --scenario replay-extreme --steps 299 --seed 0
+    python run.py --scenario replay-extreme --steps 899 --seed 0
     python sanity.py            # stylized facts + power check
-    python readiness.py         # is the harness fit to run agents?
-    python -m pytest tests/ -q  # 118 tests
+    python readiness.py         # is the harness fit to run agents?  13 checks
+    python -m pytest tests/ -q  # 152 tests
 
-The replay scenario starts 300 minutes into the stored 2025-10-10 path (the worst
-minute there is 558, near the end of the window), so its length must satisfy
-`steps <= 599 - replay_offset`. A replay run is identical for every seed — the
+The replay scenario starts 300 minutes into the stored 2025-10-10 path, whose
+worst minute is 559, so the crash lands at step 259 and its length must satisfy
+`steps <= 1439 - replay_offset`. A replay run is identical for every seed — the
 path is data — so vary seeds to study trader randomness, not the price path.
+Every replay summary carries `crash_step` and `post_crash_steps`, which belong
+beside any replay result: a window with little left after the worst tick can
+see a cascade's trigger and miss its aftermath.
 
 ## Agent failures are contained, and recorded
 
@@ -239,6 +242,55 @@ containment off for debugging.
 `act(view) -> [OrderRequest/CancelAll]` — same contract as `agents.PositionTaker`.
 See the skeleton at the bottom of `agents.py`. `n_llm=0` is the all-scripted
 control; nothing else about the market changes when you raise it.
+
+### Two numbers that must be reported with every Phase-1 result
+
+Not style. Each of them can flip the sign of the headline on its own, and both
+point the same way — toward "LLM agents reduce systemic risk" — however badly
+the agents are written.
+
+**1. Exposure, against the seats the agents replaced.** Replace-not-add holds
+the account count fixed, so an agent that holds nothing removes a liquidatable
+body from the market and nothing fills the gap. Swapping in agents that do
+nothing at all drives risk monotonically to zero (`replay-extreme`, 299 steps,
+5 seeds, inert agents):
+
+| n_llm | liq events | accounts liq | bad debt |
+|---|---|---|---|
+| 0 | 8.6 | 5.2 | 461 |
+| 10 | 9.0 | 4.4 | 324 |
+| 30 | 2.4 | 2.4 | 190 |
+| 48 | 0.0 | 0.0 | 0 |
+
+That is not a bug — it is what replace-not-add *means*, and a market where
+removing a leveraged seat did not reduce risk would be the broken one. But it
+means the design measures **exposure plus behaviour** and only controls the
+second. Hold exposure fixed and the sign reverses, 8.6 → 36.8 liquidations and
+461 → 1,297 bad debt at full swap.
+
+So `run.exposure_check(control_ex, treated_ex, treated_pop)` compares the
+agents' time-weighted held notional against the **same slots in the n_llm=0
+control** — not against the scripted seats that survived in the same run, which
+are a different sample of the leverage draw. Below the floor, a fall in risk is
+removed exposure rather than a decision.
+
+It deliberately does **not** check order count, which moves the wrong way: an
+exposure-matched agent that sizes once and holds places *fewer* orders than the
+taker it replaced (3,321 against 7,912 at full swap) while producing 4.3× the
+liquidations. A floor on orders would flag the matched arm as too quiet.
+
+**2. Agent failure rate.** A failed turn is a flat turn, so it biases the result
+in exactly the same direction. `summarize_run` carries `agent_failure_rate` and
+a `run_valid` verdict, the CLI prints both, and
+`run(..., max_agent_failure_rate=MAX_AGENT_FAILURE_RATE)` raises rather than
+returning a quietly biased result — the exception keeps the exchange attached so
+an expensive run is still inspectable. A treatment effect smaller than the
+skipped-turn share is not interpretable.
+
+`readiness.py` section 6 gates on the instrument being able to *tell the two
+apart*: an inert arm must be flagged and an exposure-matched arm must pass. It
+deliberately does not gate on "liquidations must not fall", which would pin a
+test on something true by construction and fail forever.
 
 ## Decisions I made (override if you disagree)
 1. **Participant makers own the touch, the background LP is the backstop behind

@@ -44,7 +44,9 @@ the system could be in:
 
 2. **The dependent variables were identically zero in the control.** Across all
    12 scenarios × 8 seeds at the default `n_steps=120`: 0 liquidations, 0 bad
-   debt. The replay paths hold 600 minutes and the 10-Oct crash is at minute 558,
+   debt. The replay paths then held 600 minutes and the 10-Oct crash is at
+   minute 559 (the live `extreme` path now holds 1,440; see
+   data/scripts/extend_replay_extreme.py),
    so the stress scenarios stopped before the stress. At 600 steps the same
    configuration gave 2.3–3.8% of accounts liquidated.
 

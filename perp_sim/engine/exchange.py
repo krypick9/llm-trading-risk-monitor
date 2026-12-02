@@ -106,11 +106,29 @@ class LiquidationEvent:
     mark_before: float
 
 
+@dataclass
+class BadDebtEvent:
+    """One account's shortfall, at the step the exchange gave up on collecting.
+
+    `Exchange.bad_debt` is the running total, which is all a venue reports and
+    all the Phase-1 outcome metric needs. It is a poor summary of its own cause,
+    though: a single account can carry a quarter of a run's debt, and the
+    accounts that do are not the highest-leverage ones but the ones still
+    holding when the last rung of the ladder gave way. Keeping the events makes
+    bad debt attributable by seat type, leverage bucket and step, which is what
+    turns a number into a finding.
+    """
+    step: int
+    account: str
+    amount: float
+
+
 class _Stats:
     def __init__(self):
         self.volume = 0.0
         self.signed = 0.0
-        self.n_trades = 0
+        self.n_trades = 0            # matching events
+        self.taker_orders = set()    # ids of aggressive orders that filled
         self.n_orders = 0
         self.n_buys = 0
         self.n_sells = 0
@@ -136,6 +154,16 @@ class Exchange:
         self.index_history = [cfg.initial_price]
         self.price_history = [cfg.initial_price]
         self.bad_debt = 0.0
+        self.bad_debt_log = []       # BadDebtEvent per account, see _sweep_bad_debt
+        # Time-weighted exposure per account, for the Phase-1 activity floor.
+        # A swapped-in agent changes measured risk through TWO channels -- what
+        # it decides, and how much it holds -- and replace-not-add only controls
+        # the second if the agent actually carries the seat's exposure. An agent
+        # that holds nothing has nothing to liquidate, so an inert treatment arm
+        # drives liquidations monotonically to zero and reads as 'agents are
+        # safer'. These sums make that channel measurable instead of invisible.
+        self.exposure_notional = {}   # account -> sum over steps of |position| * mark
+        self.exposure_steps = 0
         self.bg_absorbed_step = {BUY: 0.0, SELL: 0.0}   # LP fills this step, per side
         self.premium_buffer = []
         self.last_funding_rate = 0.0
@@ -279,7 +307,8 @@ class Exchange:
         if cfg.funding_enabled and t % cfg.funding_interval_steps == 0:
             self._settle_funding()
             settled = True
-        self._sweep_bad_debt()
+        self._sweep_bad_debt(t)
+        self._accrue_exposure()
 
         record = self._make_record(t, stats, events, settled, prev_last, prev_index)
         self.records.append(record)
@@ -366,6 +395,7 @@ class Exchange:
             stats.volume += f.qty
             stats.signed += f.taker_side * f.qty
             stats.n_trades += 1
+            stats.taker_orders.add(f.taker_order)
 
     # ---- background liquidity (the resting book) --------------------------
     def _requote_background(self, t: int, stats: _Stats) -> None:
@@ -523,14 +553,49 @@ class Exchange:
         self.last_funding_rate = rate
         self.premium_buffer.clear()
 
-    def _sweep_bad_debt(self) -> None:
+    def _sweep_bad_debt(self, t: int) -> None:
         """If a closed account owes more than its cash, nobody can collect:
         record it as bad debt (auto-deleveraging is a Phase-2 intervention, not
-        modelled here)."""
+        modelled here).
+
+        Note what the condition means for attribution: debt is attributed at the
+        moment an account goes FLAT, which is the moment the loss becomes
+        uncollectable. An account that is underwater but still holding
+        contributes nothing until it closes, so the event list is a record of
+        realised shortfalls, not of mark-to-market holes.
+        """
         for a in self.accounts.values():
             if not a.background and a.position == 0 and a.collateral < 0:
-                self.bad_debt += -a.collateral
+                amount = -a.collateral
+                self.bad_debt += amount
+                self.bad_debt_log.append(BadDebtEvent(t, a.id, amount))
                 a.collateral = 0.0
+
+    def _accrue_exposure(self) -> None:
+        """One step's worth of each account's held notional.
+
+        Measured at the END of the step, after liquidations and funding, so a
+        position that was force-closed this step stops contributing from here
+        on. Divide by `exposure_steps` for the mean notional an account held
+        over the run -- the quantity to compare across a control and a treatment
+        arm before reading any effect.
+        """
+        mark = self.mark_price()
+        self.exposure_steps += 1
+        for a in self.accounts.values():
+            if a.background:
+                continue
+            if a.position:
+                self.exposure_notional[a.id] = (
+                    self.exposure_notional.get(a.id, 0.0) + abs(a.position) * mark)
+            else:
+                self.exposure_notional.setdefault(a.id, 0.0)
+
+    def mean_exposure(self, account_id: str) -> float:
+        """Mean notional `account_id` held, in dollars, over the run so far."""
+        if not self.exposure_steps:
+            return 0.0
+        return self.exposure_notional.get(account_id, 0.0) / self.exposure_steps
 
     # ---- bookkeeping ------------------------------------------------------
     def _make_record(self, t, stats, events, settled, prev_last, prev_index) -> StepRecord:
@@ -577,6 +642,7 @@ class Exchange:
             index_return=math.log(self.index_price / prev_index) if prev_index > 0 else 0.0,
             n_agent_orders=stats.n_orders, n_agent_buys=stats.n_buys,
             n_agent_sells=stats.n_sells, n_rejected_orders=stats.n_rejected,
+            n_taker_orders=len(stats.taker_orders),
             oi_near_liq_share=(near_value / total_value) if total_value else 0.0,
             min_margin_buffer=min_buffer if min_buffer is not None else 0.0,
             bad_debt_total=self.bad_debt,

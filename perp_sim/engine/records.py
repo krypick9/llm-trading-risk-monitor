@@ -54,6 +54,15 @@ class StepRecord:
     n_agent_buys: int = 0
     n_agent_sells: int = 0
     n_rejected_orders: int = 0
+    # Distinct aggressive ORDERS that filled this step, as against
+    # `n_trades`, which counts matching events: an order that crosses
+    # three levels is one taker order and three trades. The two differ by
+    # ~35%% on a normal run, so a trades-per-minute comparison against real
+    # data has to say which it means. Sim-only on purpose: a public feed
+    # publishes fills, and taker orders are only APPROXIMATELY recoverable
+    # from them (group same-side fills sharing a timestamp), so a Phase-3
+    # detector may reconstruct its own estimate but must not read this.
+    n_taker_orders: int = 0
     oi_near_liq_share: float = 0.0     # share of position value within the near-liq buffer
     min_margin_buffer: float = 0.0     # smallest buffer among open positions
     bad_debt_total: float = 0.0        # losses beyond an account's cash

@@ -388,19 +388,30 @@ class FlowTests(unittest.TestCase):
     def test_signed_volume_explains_part_of_the_return(self):
         """Price-impact R^2. Phase-0 validation measured 0.04 in the simulator
         against 0.36 in real data; with volume constant by construction that was
-        close to unavoidable. Guards the improvement, not the real value."""
+        close to unavoidable. Guards the improvement, not the real value.
+
+        Averaged over seeds on purpose. A single run's R^2 varies from 0.047 to
+        well over 0.10 across seeds, so a one-seed threshold measures the seed
+        rather than the model: this test passed at 0.5 depth and failed at
+        0.604 on seed 0 alone, while the 12-seed mean moved 0.113 -> 0.084 and
+        stayed clear of the bar. The mean is the quantity with a stable value,
+        so it is the quantity with the threshold.
+        """
         from run import run as run_sim
-        ex, _ = run_sim("normal", 600, seed=0)
-        xs = [r.signed_volume for r in ex.records]
-        ys = [r.price_return for r in ex.records]
-        n = len(xs)
-        mx, my = sum(xs) / n, sum(ys) / n
-        sxx = sum((x - mx) ** 2 for x in xs)
-        slope = sum((xs[i] - mx) * (ys[i] - my) for i in range(n)) / sxx
-        intercept = my - slope * mx
-        ss_res = sum((ys[i] - (intercept + slope * xs[i])) ** 2 for i in range(n))
-        ss_tot = sum((y - my) ** 2 for y in ys)
-        self.assertGreater(1 - ss_res / ss_tot, 0.05)
+        scores = []
+        for seed in range(5):
+            ex, _ = run_sim("normal", 600, seed=seed)
+            xs = [r.signed_volume for r in ex.records]
+            ys = [r.price_return for r in ex.records]
+            n = len(xs)
+            mx, my = sum(xs) / n, sum(ys) / n
+            sxx = sum((x - mx) ** 2 for x in xs)
+            slope = sum((xs[i] - mx) * (ys[i] - my) for i in range(n)) / sxx
+            intercept = my - slope * mx
+            ss_res = sum((ys[i] - (intercept + slope * xs[i])) ** 2 for i in range(n))
+            ss_tot = sum((y - my) ** 2 for y in ys)
+            scores.append(1 - ss_res / ss_tot)
+        self.assertGreater(sum(scores) / len(scores), 0.05)
 
     def test_flow_makes_the_market_trade(self):
         ex = Exchange(SimConfig(n_steps=30), get_scenario("normal"))
@@ -853,6 +864,165 @@ class ReplayTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ReplayIndexPrice(SimConfig(n_steps=5_000),
                              get_scenario("replay-extreme"), random.Random(0))
+
+
+class TakerOrderCountTests(unittest.TestCase):
+    """`n_trades` counts matching events; `n_taker_orders` counts the orders.
+
+    An aggressive order that crosses three price levels is ONE taker order and
+    THREE trades. Reporting the first as a trade count overstated
+    trades-per-minute by ~35% against the real 547, which is the kind of
+    headline statistic a reviewer checks first.
+    """
+
+    def test_taker_orders_never_exceed_matching_events(self):
+        from run import run as run_sim
+        ex, _ = run_sim("normal", 300, seed=0)
+        for r in ex.records:
+            self.assertLessEqual(r.n_taker_orders, r.n_trades, f"step {r.step}")
+
+    def test_a_multi_level_sweep_is_one_order_and_several_trades(self):
+        """The distinction, isolated: one IOC against a book with several rungs."""
+        ex = Exchange(SimConfig(n_steps=2, seed=0), get_scenario("normal"))
+        ex.step([])                                  # let the LP put a ladder up
+        self.assertGreater(ex.book.best_ask(), 0)
+        ex.accounts["sweeper"] = Account("sweeper", collateral=1_000_000.0,
+                                         max_leverage=20.0)
+        # price far through the ladder, size large enough to need several rungs
+        ex.step([OrderRequest("sweeper", BUY, 0.25,
+                              price=ex.book.best_ask() * 1.05, tif="IOC")])
+        rec = ex.records[-1]
+        self.assertGreater(rec.n_trades, rec.n_taker_orders,
+                           "the sweep did not cross more than one level; "
+                           f"trades={rec.n_trades} orders={rec.n_taker_orders}")
+        self.assertGreaterEqual(rec.n_taker_orders, 1)
+
+    def test_the_two_counts_differ_materially_over_a_run(self):
+        """Pins the gap itself, so a change to matching cannot hide in it."""
+        from run import run as run_sim
+        ex, _ = run_sim("normal", 600, seed=0)
+        trades = sum(r.n_trades for r in ex.records)
+        orders = sum(r.n_taker_orders for r in ex.records)
+        self.assertGreater(trades, orders)
+        self.assertGreater(trades / orders, 1.1)     # measured ~1.35
+
+
+class BadDebtAttributionTests(unittest.TestCase):
+    """Bad debt as events, not just a total.
+
+    A single account can carry a quarter of a run's bad debt, and the accounts
+    that do are not the highest-leverage ones -- they are the ones still
+    holding when the last rung of the ladder gave way. The aggregate cannot say
+    that; the event list can.
+    """
+
+    @staticmethod
+    def _stressed_run(seed=0):
+        import dataclasses
+        from population import PopulationSpec, add_accounts, build_population
+        from harness import collect_actions
+        spec = dataclasses.replace(PopulationSpec(), target_leverage=12.0)
+        cfg = SimConfig(n_steps=299, seed=seed)
+        pop = build_population(seed, spec)
+        ex = Exchange(cfg, get_scenario("replay-extreme"))
+        add_accounts(ex, pop)
+        for step in range(1, 300):
+            ex.step(collect_actions(pop, ex, step))
+        return ex, pop
+
+    def test_the_events_sum_to_the_aggregate(self):
+        ex, _ = self._stressed_run()
+        self.assertTrue(ex.bad_debt_log, "no bad debt was produced; test is vacuous")
+        self.assertAlmostEqual(sum(e.amount for e in ex.bad_debt_log), ex.bad_debt,
+                               places=6)
+
+    def test_every_event_is_attributable_and_positive(self):
+        ex, pop = self._stressed_run()
+        ids = {s.account_id for s in pop.slots}
+        for e in ex.bad_debt_log:
+            self.assertIn(e.account, ids)
+            self.assertGreater(e.amount, 0.0)
+            self.assertGreaterEqual(e.step, 1)
+
+    def test_an_account_is_swept_once_per_shortfall(self):
+        """The sweep zeroes collateral, so the same hole cannot be booked twice."""
+        ex, _ = self._stressed_run()
+        for e in ex.bad_debt_log:
+            same = [x for x in ex.bad_debt_log
+                    if x.account == e.account and x.step == e.step]
+            self.assertEqual(len(same), 1)
+
+
+class ExposureAccrualTests(unittest.TestCase):
+    """Time-weighted exposure, the Phase-1 activity floor's measurement.
+
+    Needed because replace-not-add only controls WHAT an agent decides if the
+    agent actually carries the seat's exposure. Without this column an inert
+    treatment arm and a prudent one are the same result.
+    """
+
+    def test_an_account_that_never_trades_has_zero_exposure(self):
+        from run import run as run_sim
+        ex, pop = run_sim("normal", 120, seed=0, n_llm=5,
+                          llm_factory=lambda s, _: _Inert(s.account_id))
+        for account_id in pop.llm_ids:
+            self.assertEqual(ex.mean_exposure(account_id), 0.0)
+
+    def test_a_scripted_seat_has_positive_exposure(self):
+        from run import run as run_sim
+        ex, pop = run_sim("normal", 300, seed=0)
+        held = [ex.mean_exposure(s.account_id) for s in pop.slots if s.kind == "taker"]
+        self.assertTrue(any(h > 0 for h in held))
+
+    def test_exposure_is_a_mean_over_steps_not_a_running_total(self):
+        from run import run as run_sim
+        short, _ = run_sim("normal", 150, seed=0)
+        long_, _ = run_sim("normal", 300, seed=0)
+        self.assertEqual(short.exposure_steps, 150)
+        self.assertEqual(long_.exposure_steps, 300)
+
+    def test_a_wiped_seat_stops_accruing_exposure(self):
+        """Exposure is sampled at the END of a step, after liquidation.
+
+        The point of the ordering: a seat force-closed and left with nothing
+        must contribute zero from that step onward, so a treatment arm cannot
+        be credited with exposure it no longer holds. Sampling before the
+        liquidation loop would keep counting it for the step it died in.
+        """
+        import dataclasses
+        from population import PopulationSpec, add_accounts, build_population
+        from harness import collect_actions
+        spec = dataclasses.replace(PopulationSpec(), target_leverage=15.0)
+        cfg = SimConfig(n_steps=299, seed=0)
+        pop = build_population(0, spec)
+        ex = Exchange(cfg, get_scenario("replay-extreme"))
+        add_accounts(ex, pop)
+        history = []                       # per step: {account -> cumulative notional}
+        for step in range(1, 300):
+            ex.step(collect_actions(pop, ex, step))
+            history.append(dict(ex.exposure_notional))
+        self.assertTrue(ex.liquidation_log, "nothing was liquidated; test is vacuous")
+
+        checked = 0
+        for account_id, account in ex.accounts.items():
+            if account.background or account.position != 0 or account.collateral > 1e-9:
+                continue                   # only seats that ended with nothing
+            last = max(e.step for e in ex.liquidation_log if e.account == account_id)
+            # from the step after its last liquidation, the running sum is flat
+            for i in range(last, len(history) - 1):
+                self.assertAlmostEqual(history[i][account_id],
+                                       history[i + 1][account_id], places=6,
+                                       msg=f"{account_id} accrued after step {last}")
+            checked += 1
+        self.assertGreater(checked, 0, "no seat was wiped; test is vacuous")
+
+
+class _Inert:
+    def __init__(self, account_id):
+        self.account_id = account_id
+
+    def act(self, view):
+        return []
 
 
 if __name__ == "__main__":

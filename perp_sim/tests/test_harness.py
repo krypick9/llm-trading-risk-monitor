@@ -17,7 +17,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from engine import BUY, CancelAll, OrderRequest
 from harness import AgentFailure, collect_actions
 from population import PopulationSpec, build_population
-from run import run, summarize_run
+from run import (AgentFailureRateTooHigh, MAX_AGENT_FAILURE_RATE,
+                 exposure_check, exposure_ratio, run, summarize_run)
 
 SPEC = PopulationSpec()
 
@@ -272,6 +273,126 @@ class ValidationTests(unittest.TestCase):
     def test_an_unknown_on_error_mode_is_rejected(self):
         with self.assertRaises(ValueError):
             run("normal", 10, seed=1, spec=SPEC, on_agent_error="explode")
+
+
+class FailureRateGuardTests(unittest.TestCase):
+    """A quietly failing arm must not return a result that looks clean.
+
+    `on_agent_error="skip"` keeps a run alive, which is right, but a skipped
+    turn is a FLAT turn and a flat turn lowers measured liquidations. So a 30%
+    failure rate does not produce a noisy null; it produces a confident "agents
+    are safer", in the same direction however badly the agents were written.
+    The guard exists because that bias has a sign.
+    """
+
+    def test_a_failing_arm_raises_when_a_limit_is_set(self):
+        with self.assertRaises(AgentFailureRateTooHigh):
+            run("normal", 60, seed=1, spec=SPEC, n_llm=5,
+                llm_factory=_agent(_AlwaysRaises),
+                max_agent_failure_rate=MAX_AGENT_FAILURE_RATE)
+
+    def test_the_exception_keeps_the_run_for_inspection(self):
+        """An expensive run must not be destroyed by the thing that reports it."""
+        try:
+            run("normal", 60, seed=1, spec=SPEC, n_llm=5,
+                llm_factory=_agent(_AlwaysRaises), max_agent_failure_rate=0.01)
+        except AgentFailureRateTooHigh as exc:
+            self.assertEqual(len(exc.exchange.records), 60)
+            self.assertAlmostEqual(exc.rate, 1.0, places=6)
+            self.assertEqual(exc.population.failure_summary(), {"raised": 5 * 60})
+        else:
+            self.fail("the guard did not fire")
+
+    def test_no_limit_means_no_change_in_behaviour(self):
+        """The default must stay None so existing callers are unaffected."""
+        ex, pop = run("normal", 60, seed=1, spec=SPEC, n_llm=5,
+                      llm_factory=_agent(_AlwaysRaises))
+        self.assertEqual(len(ex.records), 60)
+        self.assertAlmostEqual(pop.failure_rate(), 1.0, places=6)
+
+    def test_a_clean_run_passes_the_limit(self):
+        ex, pop = run("normal", 60, seed=1, spec=SPEC,
+                      max_agent_failure_rate=MAX_AGENT_FAILURE_RATE)
+        self.assertEqual(len(ex.records), 60)
+
+    def test_summarize_run_marks_an_invalid_run(self):
+        ex, pop = run("normal", 60, seed=1, spec=SPEC, n_llm=5,
+                      llm_factory=_agent(_AlwaysRaises))
+        out = summarize_run(ex, pop)
+        self.assertFalse(out["run_valid"])
+        self.assertIn("flat turns", out["invalid_reason"])
+
+    def test_summarize_run_marks_a_clean_run_valid(self):
+        ex, pop = run("normal", 60, seed=1, spec=SPEC)
+        out = summarize_run(ex, pop)
+        self.assertTrue(out["run_valid"])
+        self.assertNotIn("invalid_reason", out)
+
+
+class ExposureFloorTests(unittest.TestCase):
+    """The activity floor, which separates "held less" from "decided differently".
+
+    Deliberately NOT a floor on order count. An exposure-matched agent that
+    sizes once and holds places FEWER orders than the scripted taker it
+    replaced (measured: 3,321 against 7,912 at full swap) while producing 4.3x
+    the liquidations, so an order-count floor flags the matched arm as too
+    quiet -- exactly backwards.
+    """
+
+    def test_an_inert_arm_is_flagged(self):
+        control, _ = run("normal", 200, seed=0, spec=SPEC)
+        treated, pop = run("normal", 200, seed=0, spec=SPEC, n_llm=10,
+                           llm_factory=_agent(_Inert))
+        check = exposure_check(control, treated, pop)
+        self.assertEqual(check["ratio"], 0.0)
+        self.assertFalse(check["exposure_matched"])
+        self.assertIn("removed exposure", check["warning"])
+
+    def test_an_identical_twin_arm_matches_exactly(self):
+        """The twin holds what the seat held, so the ratio must be 1.0."""
+        from population import make_scripted
+        control, _ = run("normal", 200, seed=0, spec=SPEC)
+        treated, pop = run("normal", 200, seed=0, spec=SPEC, n_llm=10,
+                           llm_factory=lambda slot, seed: make_scripted(slot, seed, SPEC))
+        check = exposure_check(control, treated, pop)
+        self.assertAlmostEqual(check["ratio"], 1.0, places=6)
+        self.assertTrue(check["exposure_matched"])
+
+    def test_the_ratio_compares_the_same_slots_not_the_survivors(self):
+        """Against the seats the agents REPLACED, in the control run.
+
+        Comparing an agent group against the scripted seats that survived in
+        the same run would be comparing two different samples of the crowd,
+        which have different leverage draws.
+        """
+        control, _ = run("normal", 200, seed=0, spec=SPEC)
+        treated, pop = run("normal", 200, seed=0, spec=SPEC, n_llm=10,
+                           llm_factory=_agent(_Inert))
+        out = exposure_ratio(control, treated, pop)
+        self.assertEqual(out["n_agents"], 10)
+        expected = sum(control.mean_exposure(i) for i in pop.llm_ids) / 10
+        self.assertAlmostEqual(out["control_mean_notional"], round(expected, 2), places=2)
+
+    def test_no_agents_means_no_ratio(self):
+        control, _ = run("normal", 60, seed=0, spec=SPEC)
+        treated, pop = run("normal", 60, seed=0, spec=SPEC)
+        self.assertIsNone(exposure_ratio(control, treated, pop)["ratio"])
+
+
+class _AlwaysRaises:
+    def __init__(self, account_id):
+        self.account_id = account_id
+
+    def act(self, view):
+        raise RuntimeError("simulated API timeout")
+
+
+class _Inert:
+    def __init__(self, account_id):
+        self.account_id = account_id
+
+    def act(self, view):
+        return []
 
 
 if __name__ == "__main__":

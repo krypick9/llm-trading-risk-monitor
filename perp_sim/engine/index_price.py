@@ -80,9 +80,17 @@ class ReplayIndexPrice:
     scenarios.
 
     `scenario.replay_offset` skips that many minutes into the stored path. This
-    matters: in the 10-Oct "extreme" path the crash is around minute 500, so a
+    matters: in the 10-Oct "extreme" path the crash is at minute 559, so a
     600-step run from offset 0 spends most of its length before the event. Set
     the offset to start the run near the onset.
+
+    What the offset does NOT do is lengthen the aftermath. It moves the START,
+    so a lower offset buys pre-crash calm and leaves the minutes after the
+    crash exactly as scarce -- if a replay window truncates the recovery, the
+    fix is a longer stored path, not a different offset. `crash_step` and
+    `post_crash_steps` below report where the worst minute landed in THIS run
+    and how much of it comes afterwards, which is the pair to quote with any
+    replay result.
 
     The path is pure data -- identical for every seed. So replay runs vary only
     through trader and flow randomness, and a replay scenario needs more seeds
@@ -128,6 +136,20 @@ class ReplayIndexPrice:
         scale = cfg.initial_price / raw[0]
         self.prices = [p * scale for p in raw]
         self.replay_date = data[regime].get("date", "unknown")
+
+        # Where the worst minute of the FULL stored path falls inside this run,
+        # and how many steps follow it. None when the crash is outside the
+        # window, which is itself worth seeing in a result.
+        full = data[regime]["prices"]
+        returns = [full[i] / full[i - 1] - 1.0 for i in range(1, len(full))]
+        worst = min(range(len(returns)), key=lambda i: returns[i]) + 1 if returns else None
+        self.worst_minute_return = returns[worst - 1] if worst else 0.0
+        if worst is not None and offset < worst <= offset + cfg.n_steps:
+            self.crash_step = worst - offset
+            self.post_crash_steps = cfg.n_steps - self.crash_step
+        else:
+            self.crash_step = None
+            self.post_crash_steps = None
 
     def next(self, step: int) -> float:
         self.price = self.prices[step]       # prices[0] is the step-0 initial price

@@ -188,16 +188,31 @@ def load_funding():
             "n_records": len(rates), "source": "hyperliquid_api"}
 
 
+# Minutes kept per replay path. `extreme` is longer than a trading session on
+# purpose: its worst minute is 559, and the 600 this used to keep left only 40
+# minutes of aftermath -- too few to measure a cascade's second round, which is
+# where the accounts put under water by the first round of forced selling show
+# up. See data/scripts/extend_replay_extreme.py, which rebuilds the extreme
+# entry on its own; keep the two consistent or re-running this script will
+# silently shorten the window again.
+REPLAY_MINUTES = {"normal": 600, "stress": 600, "extreme": 1440}
+
+
 def extract_replay_paths(frame):
     paths = {}
     for key, day_label, start_hour in (
         ("normal", "2025-09-24", 0), ("stress", "2025-10-09", 0),
         ("extreme", "2025-10-10", 12),
     ):
-        day = frame[frame.date == day_label].sort_values("ts_utc")
-        if start_hour:
-            day = day[day.ts_utc.dt.hour >= start_hour]
-        prices = day.close.to_numpy(dtype=float)[:600]
+        # `extreme` runs past midnight, so it cannot be sliced by day.
+        if key == "extreme":
+            start = f"{day_label} {start_hour:02d}:00:00"
+            day = frame[frame.ts_utc >= start].sort_values("ts_utc")
+        else:
+            day = frame[frame.date == day_label].sort_values("ts_utc")
+            if start_hour:
+                day = day[day.ts_utc.dt.hour >= start_hour]
+        prices = day.close.to_numpy(dtype=float)[:REPLAY_MINUTES[key]]
         if len(prices) < 60:
             print(f"  [warn] replay {key}: only {len(prices)} prices")
             continue
