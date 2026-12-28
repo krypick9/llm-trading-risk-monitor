@@ -109,7 +109,7 @@ class Slot:
     account_id: str
     kind: str                         # "taker" or "maker"
     cash: float
-    leverage: float
+    leverage: float                   # used by takers; makers are bounded by inventory_limit
     direction: int
     swap_rank: int = 0                # 0 = first slot an LLM agent takes over
 

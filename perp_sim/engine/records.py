@@ -29,8 +29,8 @@ class StepRecord:
     mark_basis: float = 0.0            # (mark - index) / index
     best_bid: float = 0.0
     best_ask: float = 0.0
-    spread: float = 0.0
-    spread_rel: float = 0.0            # spread / mid
+    spread: float = 0.0                # NaN when the book is one-sided or empty
+    spread_rel: float = 0.0            # spread / mid (NaN when mid is unavailable)
     depth_bid: float = 0.0
     depth_ask: float = 0.0
     top_bid_size: float = 0.0
@@ -39,7 +39,7 @@ class StepRecord:
     signed_volume: float = 0.0
     order_flow_imbalance: float = 0.0  # signed_volume / volume
     n_trades: int = 0
-    open_interest: float = 0.0
+    open_interest: float = 0.0         # sum of long positions across trader accounts (excl. background)
     funding_rate_est: float = 0.0      # the rate that would be charged now, per hour
     last_funding_rate: float = 0.0     # the rate actually charged at the last settlement
     funding_settled: bool = False      # True on the steps where funding changed hands
@@ -64,7 +64,7 @@ class StepRecord:
     # detector may reconstruct its own estimate but must not read this.
     n_taker_orders: int = 0
     oi_near_liq_share: float = 0.0     # share of position value within the near-liq buffer
-    min_margin_buffer: float = 0.0     # smallest buffer among open positions
+    min_margin_buffer: float = 0.0     # smallest buffer among open positions (NaN when flat)
     bad_debt_total: float = 0.0        # losses beyond an account's cash
 
 

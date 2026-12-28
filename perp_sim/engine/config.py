@@ -42,8 +42,13 @@ class SimConfig:
     initial_collateral: float = 1000.0
 
     # ---- fees (plausible perp rates) -------------------------------------
+    # Taker pays base rate (4.5 bps). Maker pays 0 bps (institutional/MM tier):
+    # with touch spreads around ~0.03 bps, a 1.5 bps retail maker fee charged
+    # 100x the quoted spread per round-trip and deterministically drained
+    # MakerAgents' equity over calm runs. Rule applies equally to all accounts
+    # by order role (passive resting vs aggressive taking), not agent type.
     taker_fee: float = 0.00045
-    maker_fee: float = 0.00015
+    maker_fee: float = 0.0
 
     # ---- funding (perpetual-futures cash transfer between longs and shorts) --
     # Restored after review. Funding is what drains a crowded side's collateral

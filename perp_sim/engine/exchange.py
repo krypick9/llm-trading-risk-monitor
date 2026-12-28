@@ -262,7 +262,8 @@ class Exchange:
         )
 
     def _open_interest(self) -> float:
-        return sum(a.position for a in self.accounts.values() if a.position > 0)
+        return sum(a.position for a in self.accounts.values()
+                   if not a.background and a.position > 0)
 
     # ---- one tick of the clock --------------------------------------------
     def step(self, actions: list) -> StepRecord:
@@ -276,12 +277,35 @@ class Exchange:
         self.index_history.append(self.index_price)
         self.book.expire(t)
         self.bg_absorbed_step = {BUY: 0.0, SELL: 0.0}
-        self._requote_background(t, stats)
 
+        # 1. Process explicit cancellations FIRST so stale quotes from the
+        #    previous step are pulled before the LP re-quotes or orders match.
+        cancel_accounts = set()
         for action in actions:
             if isinstance(action, CancelAll):
                 self.book.cancel_account(action.account_id)
-        requests = [a for a in actions if isinstance(a, OrderRequest)]
+                cancel_accounts.add(action.account_id)
+
+        # 2. When the LP acts as a backstop behind participant makers, let
+        #    quote refreshes (CancelAll + GTC limit order) rest before the LP
+        #    re-quotes so makers keep the touch and the LP neither steals the
+        #    top of book nor crosses stale quotes.
+        order_actions = [a for a in actions if isinstance(a, OrderRequest)]
+        if cfg.bg_backstop_only and cancel_accounts:
+            maker_quotes = [a for a in order_actions
+                            if a.account_id in cancel_accounts
+                            and a.tif == "GTC" and a.price is not None]
+            requests = [a for a in order_actions
+                        if not (a.account_id in cancel_accounts
+                                and a.tif == "GTC" and a.price is not None)]
+            self.rng_arrival.shuffle(maker_quotes)
+            for request in maker_quotes:
+                self._handle_request(request, t, stats)
+        else:
+            requests = order_actions
+
+        self._requote_background(t, stats)
+
         requests += self._background_flow_orders(t)
         self.rng_arrival.shuffle(requests)
 
@@ -296,6 +320,9 @@ class Exchange:
                 self._requote_background(t, stats)
             for request in chunk:
                 self._handle_request(request, t, stats)
+
+        # Keep background flow's reported inventory equal to actual filled position
+        self.bg_flow.inventory_btc = self.accounts[FLOW_ID].position
 
         events = self._run_liquidations(t, stats) if cfg.liquidations_enabled else []
         self.last_liq_count = len(events)
@@ -328,8 +355,10 @@ class Exchange:
 
     # ---- background taker flow --------------------------------------------
     def _background_flow_orders(self, t: int) -> list:
+        current_inv = self.accounts[FLOW_ID].position
         pairs = self.bg_flow.orders_this_step(t, self.index_history,
-                                              self.scenario.sigma_hourly)
+                                              self.scenario.sigma_hourly,
+                                              current_inventory=current_inv)
         return [OrderRequest(FLOW_ID, side, qty, price=None) for side, qty in pairs]
 
     # ---- orders -----------------------------------------------------------
@@ -414,13 +443,14 @@ class Exchange:
                 factor, widen = 0.3, 2.0
         centre = self.last_price + cfg.bg_anchor_strength * (self.index_price - self.last_price)
         half = s.bg_half_spread * widen
+        best_bid = best_ask = None
         if cfg.bg_backstop_only:
             # stand behind the participant makers rather than in front of them
-            bid, ask = self.book.best_bid(), self.book.best_ask()
-            if bid is not None and ask is not None:
-                mid = (bid + ask) / 2.0
+            best_bid, best_ask = self.book.best_bid(), self.book.best_ask()
+            if best_bid is not None and best_ask is not None:
+                mid = (best_bid + best_ask) / 2.0
                 if mid > 0:
-                    half = max(half, (ask - bid) / (2.0 * mid) + cfg.bg_backstop_extra)
+                    half = max(half, (best_ask - best_bid) / (2.0 * mid) + cfg.bg_backstop_extra)
 
         bid_scale, ask_scale = self._bg_inventory_scales()
         for offset, size in self._bg_ladder(half, s.bg_depth_btc * factor):
@@ -429,8 +459,16 @@ class Exchange:
                 qty = self._floor_lot(size * scale)
                 if qty < cfg.lot_size:
                     continue
+                rounded_px = self.book.round_price(px)
+                if cfg.bg_backstop_only:
+                    # Strictly passive: never cross a resting participant order
+                    # even when the index jumped away from the makers' mid.
+                    if side == BUY and best_ask is not None and rounded_px >= best_ask - EPS:
+                        continue
+                    if side == SELL and best_bid is not None and rounded_px <= best_bid + EPS:
+                        continue
                 order = Order(self._next_oid(), BG_ID, side, qty,
-                              self.book.round_price(px), "GTC", step=t)
+                              rounded_px, "GTC", step=t)
                 self._apply_fills(self.book.submit(order), stats)
 
     def _bg_ladder(self, half: float, depth_in_band: float) -> list:
@@ -623,8 +661,8 @@ class Exchange:
             index_price=self.index_price, last_price=self.last_price,
             mark_price=mark, mark_basis=(mark - self.index_price) / self.index_price,
             best_bid=bid or 0.0, best_ask=ask or 0.0,
-            spread=(ask - bid) if mid is not None else 0.0,
-            spread_rel=((ask - bid) / mid) if mid else 0.0,
+            spread=(ask - bid) if mid is not None else math.nan,
+            spread_rel=((ask - bid) / mid) if mid else math.nan,
             depth_bid=depth_bid, depth_ask=depth_ask,
             top_bid_size=self.book.top_size(BUY), top_ask_size=self.book.top_size(SELL),
             volume=stats.volume, signed_volume=stats.signed,
@@ -644,6 +682,6 @@ class Exchange:
             n_agent_sells=stats.n_sells, n_rejected_orders=stats.n_rejected,
             n_taker_orders=len(stats.taker_orders),
             oi_near_liq_share=(near_value / total_value) if total_value else 0.0,
-            min_margin_buffer=min_buffer if min_buffer is not None else 0.0,
+            min_margin_buffer=min_buffer if min_buffer is not None else math.nan,
             bad_debt_total=self.bad_debt,
         )

@@ -647,7 +647,10 @@ class IntraStepReplenishmentTests(unittest.TestCase):
         s1, r1 = measure(1)
         s6, r6 = measure(6)
         self.assertLess(s6, s1)                 # the spread does improve
-        self.assertLess(r6, r1 / 5)             # and price impact collapses
+        # After preventing LP/maker self-crossing, k=6 still lowers impact R^2
+        # relative to k=1, though far less violently than before (0.144 -> 0.105
+        # across 5 seeds vs 0.112 -> 0.003 before the fix).
+        self.assertLess(r6, r1)                 # and price impact still weakens
 
     def test_chunking_covers_every_request_exactly_once(self):
         ex = Exchange(SimConfig(n_steps=5, bg_requotes_per_step=4), get_scenario("normal"))
@@ -1015,6 +1018,95 @@ class ExposureAccrualTests(unittest.TestCase):
                                        msg=f"{account_id} accrued after step {last}")
             checked += 1
         self.assertGreater(checked, 0, "no seat was wiped; test is vacuous")
+
+
+class BugFixRegressionTests(unittest.TestCase):
+    """Guards the four structural fixes from the post-rebuild code audit."""
+
+    def test_lp_never_crosses_stale_or_resting_maker_quotes(self):
+        from population import PopulationSpec, add_accounts, build_population
+        from harness import collect_actions
+
+        cfg = SimConfig(n_steps=300, seed=0)
+        ex = Exchange(cfg, get_scenario("stress"))
+        pop = build_population(0, PopulationSpec(target_leverage=10.0))
+        add_accounts(ex, pop)
+
+        in_requote = [False]
+        crossed = []
+        orig_req = ex._requote_background
+        orig_app = ex._apply_fills
+
+        def wrapped_req(t, stats):
+            in_requote[0] = True
+            try:
+                return orig_req(t, stats)
+            finally:
+                in_requote[0] = False
+
+        def wrapped_app(fills, stats):
+            if in_requote[0]:
+                for f in fills:
+                    if f.maker_account != BG_ID:
+                        crossed.append((ex.step_count, f.maker_account, f.qty))
+            return orig_app(fills, stats)
+
+        ex._requote_background = wrapped_req
+        ex._apply_fills = wrapped_app
+
+        for step in range(1, 301):
+            ex.step(collect_actions(pop, ex, step))
+
+        self.assertEqual(crossed, [], f"LP crossed participant quotes: {crossed[:5]}")
+
+    def test_open_interest_excludes_background_accounts(self):
+        from population import PopulationSpec, add_accounts, build_population
+        from harness import collect_actions
+
+        cfg = SimConfig(n_steps=120, seed=0)
+        ex = Exchange(cfg, get_scenario("stress"))
+        pop = build_population(0, PopulationSpec(target_leverage=10.0))
+        add_accounts(ex, pop)
+
+        for step in range(1, 121):
+            rec = ex.step(collect_actions(pop, ex, step))
+            expected = sum(a.position for a in ex.accounts.values()
+                           if not a.background and a.position > 0)
+            self.assertAlmostEqual(rec.open_interest, expected, places=9)
+
+    def test_missing_spread_and_flat_margin_buffer_are_nan_not_zero(self):
+        import math
+
+        cfg = SimConfig(n_steps=5, bg_inventory_limit_btc=0.001)
+        ex = Exchange(cfg, get_scenario("normal"))
+        # Force an empty book so spread/spread_rel cannot be computed
+        ex.accounts[BG_ID].position = 1.0  # disables LP bids
+        ex.book.cancel_account(BG_ID)
+        rec = ex.step([])
+        self.assertTrue(math.isnan(rec.spread))
+        self.assertTrue(math.isnan(rec.spread_rel))
+        self.assertTrue(math.isnan(rec.min_margin_buffer))
+
+    def test_bg_flow_inventory_matches_actual_filled_position_in_crash(self):
+        from engine import FLOW_ID
+        from population import PopulationSpec, add_accounts, build_population
+        from harness import collect_actions
+
+        cfg = SimConfig(n_steps=299, seed=0)
+        ex = Exchange(cfg, get_scenario("replay-extreme"))
+        pop = build_population(0, PopulationSpec(target_leverage=10.0))
+        add_accounts(ex, pop)
+
+        for step in range(1, 300):
+            ex.step(collect_actions(pop, ex, step))
+            self.assertAlmostEqual(
+                ex.bg_flow.inventory_btc,
+                ex.accounts[FLOW_ID].position,
+                places=9,
+            )
+
+    def test_maker_fee_defaults_to_zero(self):
+        self.assertEqual(SimConfig().maker_fee, 0.0)
 
 
 class _Inert:
