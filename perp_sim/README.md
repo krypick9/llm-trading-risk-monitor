@@ -138,23 +138,34 @@ on the current engine:
 
 | | mean | sd | real BTC | note |
 |---|---|---|---|---|
-| kurtosis | **12.09** | 3.85 | 10.6 | fat tails present |
-| volatility clustering (ACF1 of r²) | **0.187** | 0.077 | 0.275 | weaker than real |
-| price-impact R² | **0.084** | 0.027 | 0.36 | 4× too low — see open issues |
-| hourly volatility | **0.00310** | 0.00017 | 0.0026 | 1.19× real |
-| near depth per side | **0.512 BTC** | 0.020 | 0.492 (scaled) | |
-| volume | **0.197 BTC/min** | 0.012 | 0.194 (scaled) | |
-| **turnover** (volume / near depth) | **0.386** | 0.026 | **0.395** | the scale-free anchor |
-| relative spread | **3.02e-06** | 1.6e-08 | 8.8e-07 | 3.4× wide |
-| flat minutes | **5.78%** | 1.18 | 3.8% | |
-| volume dispersion (CV) | **1.045** | 0.041 | ~1.0 | |
-| one-sided book | **0.22%** | 0.18 | ~0% | was 28–46% in Phase 0 |
-| matching events per run | 10,572 | 416 | — | `n_trades` |
-| taker orders per run | 8,011 | 428 | — | `n_taker_orders` |
+| kurtosis | **12.15** | 6.28 | 10.6 | fat tails present |
+| volatility clustering (ACF1 of r²) | **0.169** | 0.069 | 0.275 | weaker than real |
+| price-impact R² | **0.140** | 0.046 | 0.36 | 2.6× too low — see open issues |
+| hourly volatility | **0.00345** | 0.00037 | 0.0026 | 1.33× real |
+| near depth per side | **0.525 BTC** | 0.019 | 0.492 (scaled) | |
+| volume | **0.174 BTC/min** | 0.013 | 0.194 (scaled) | |
+| **turnover** (volume / near depth) | **0.331** | 0.026 | **0.395** | the scale-free anchor; 16% low, see below |
+| relative spread | **3.02e-06** | 1.7e-08 | 8.8e-07 | 3.4× wide |
+| flat minutes | **6.81%** | 1.12 | 3.8% | |
+| volume dispersion (CV) | **1.192** | 0.056 | ~1.0 | |
+| one-sided book (no depth in band on a side) | **0.25%** | 0.19 | ~0% | was 28–46% in Phase 0 |
+| matching events per run | 5,732 | 380 | — | `n_trades` |
+| taker orders per run | 4,059 | 317 | — | `n_taker_orders` |
 
-`n_trades / n_taker_orders` = **1.32**: one aggressive order crosses 1.3 price
+`n_trades / n_taker_orders` = **1.41**: one aggressive order crosses 1.4 price
 levels on average. Compare trades-per-minute against real data using the TAKER
 column, not `n_trades`.
+
+**Turnover is no longer on its anchor, and the earlier match was partly a bug.**
+The LP used to lift maker quotes that were already being cancelled (~945 times a
+run) and stale maker quotes used to hit the LP (~3,820 times), so 12% of volume
+and about half of all "taker orders" were market makers trading with each other.
+`bg_depth_btc` = 0.604 was chosen against that inflated volume (0.386 against a
+real 0.395). With those trades gone it gives 0.331; 0.50 gives 0.404. The value
+is left at 0.604 here because re-deriving it is a team decision.
+
+Figures elsewhere in this README that predate this change (the makers table, the
+re-quote table, the depth table in `engine/scenarios.py`) have not been re-run.
 
 Two of these moved the wrong way when depth went to 0.604 — clustering 0.253 →
 0.187 and impact R² 0.113 → 0.084 — in exchange for turnover landing on the real
@@ -203,13 +214,11 @@ trader capital on the same scale as the book ($1,000 × 50 instead of $5k–20k 
   bound, not an estimate. State this as an assumption and publish an
   index-anchored-mark sensitivity run beside any cascade result.
 
-- **Small known defects**, all one-liners, none fixed here: `_open_interest()`
-  does not filter background accounts (~18% of reported OI is LP and flow
-  inventory, and OI is a Phase-3 detector feature); `_sweep_bad_debt` only fires
-  at `position == 0`, so an account with negative equity and an unfilled residual
-  records no bad debt until it fully closes; `spread`/`spread_rel` are written as
-  `0.0` when the book is one-sided, which biases any average that does not filter
-  them out.
+- **Small known defect**, not fixed here: `_sweep_bad_debt` only fires at
+  `position == 0`, so an account with negative equity and an unfilled residual
+  records no bad debt until it fully closes. (Open interest now excludes
+  background accounts, and `spread`/`spread_rel`/`min_margin_buffer` are NaN when
+  undefined -- filter NaN before averaging them.)
 
 ## Run it
 

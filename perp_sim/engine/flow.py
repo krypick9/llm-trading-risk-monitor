@@ -58,6 +58,12 @@ class BackgroundTakerFlow:
     def __init__(self, cfg: SimConfig, seed):
         self.cfg = cfg
         self.rng = random.Random(f"{seed}|bg_flow")
+        # INTENDED inventory: the sum of orders sent, not of orders filled. The
+        # filled position is accounts[FLOW_ID].position. Do not steer by that:
+        # fills depend on what the traders do, so the background order stream
+        # would differ between a control run and its treatment twin, and the
+        # paired design needs it identical. The gap averages <0.5 BTC against a
+        # 5 BTC cap, and only when a one-sided book leaves orders unfilled.
         self.inventory_btc = 0.0
         self.mean_size_btc = self._estimate_mean_size()
         self.orders_per_min = cfg.bg_flow_orders_per_min
@@ -95,13 +101,8 @@ class BackgroundTakerFlow:
                 return n
             n += 1
 
-    def orders_this_step(self, step, index_history, sigma_hourly,
-                         current_inventory: float | None = None) -> list:
+    def orders_this_step(self, step, index_history, sigma_hourly) -> list:
         cfg = self.cfg
-        if current_inventory is not None:
-            # Keep flow's inventory decision synced to actual filled position
-            # (unfilled IOC orders during one-sided crashes must not drift it).
-            self.inventory_btc = current_inventory
         rate = self.orders_per_min * cfg.step_minutes
 
         # (1) volatility excitement, MEAN-PRESERVING.
@@ -135,18 +136,14 @@ class BackgroundTakerFlow:
             sizes.append(min(cfg.bg_flow_max_size_btc, max(cfg.lot_size, size)))
 
         orders = []
-        running_inv = self.inventory_btc
         for qty in sizes:
-            if abs(running_inv) > cfg.bg_flow_inventory_cap_btc:
-                side = -1 if running_inv > 0 else 1
+            if abs(self.inventory_btc) > cfg.bg_flow_inventory_cap_btc:
+                side = -1 if self.inventory_btc > 0 else 1
             else:
                 side = 1 if self.rng.random() < 0.5 else -1
             qty = math.floor(qty / cfg.lot_size + 1e-9) * cfg.lot_size
             if qty < cfg.lot_size:
                 continue
-            running_inv += side * qty
+            self.inventory_btc += side * qty
             orders.append((side, qty))
-        if current_inventory is None:
-            # Standalone callers without an exchange keep the old fallback
-            self.inventory_btc = running_inv
         return orders

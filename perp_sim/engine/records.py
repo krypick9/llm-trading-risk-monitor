@@ -39,7 +39,7 @@ class StepRecord:
     signed_volume: float = 0.0
     order_flow_imbalance: float = 0.0  # signed_volume / volume
     n_trades: int = 0
-    open_interest: float = 0.0         # sum of long positions across trader accounts (excl. background)
+    open_interest: float = 0.0         # max(total longs, total shorts) over traders, excl. background
     funding_rate_est: float = 0.0      # the rate that would be charged now, per hour
     last_funding_rate: float = 0.0     # the rate actually charged at the last settlement
     funding_settled: bool = False      # True on the steps where funding changed hands

@@ -42,11 +42,10 @@ class SimConfig:
     initial_collateral: float = 1000.0
 
     # ---- fees (plausible perp rates) -------------------------------------
-    # Taker pays base rate (4.5 bps). Maker pays 0 bps (institutional/MM tier):
-    # with touch spreads around ~0.03 bps, a 1.5 bps retail maker fee charged
-    # 100x the quoted spread per round-trip and deterministically drained
-    # MakerAgents' equity over calm runs. Rule applies equally to all accounts
-    # by order role (passive resting vs aggressive taking), not agent type.
+    # maker_fee = 0 is a MODELLING CHOICE (a market-maker tier), not a bug fix.
+    # The makers' old losses came mostly from trading against the LP and paying
+    # the TAKER fee. With that gone, mean maker PnL over 600 calm steps is +$4.5
+    # at 0 bps and -$2.0 at 1.5 bps, and prices are identical either way.
     taker_fee: float = 0.00045
     maker_fee: float = 0.0
 

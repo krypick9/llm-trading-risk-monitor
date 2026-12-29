@@ -10,7 +10,7 @@ a failure points at one mechanism rather than at the random seed.
 
 import unittest
 
-from engine import (BG_ID, BUY, SELL, Account, Exchange, Order, OrderBook,
+from engine import (BG_ID, BUY, SELL, Account, CancelAll, Exchange, Order, OrderBook,
                     OrderRequest, Scenario, SimConfig, get_scenario)
 from engine.flow import BackgroundTakerFlow
 
@@ -647,10 +647,7 @@ class IntraStepReplenishmentTests(unittest.TestCase):
         s1, r1 = measure(1)
         s6, r6 = measure(6)
         self.assertLess(s6, s1)                 # the spread does improve
-        # After preventing LP/maker self-crossing, k=6 still lowers impact R^2
-        # relative to k=1, though far less violently than before (0.144 -> 0.105
-        # across 5 seeds vs 0.112 -> 0.003 before the fix).
-        self.assertLess(r6, r1)                 # and price impact still weakens
+        self.assertLess(r6, r1 / 5)             # and price impact collapses
 
     def test_chunking_covers_every_request_exactly_once(self):
         ex = Exchange(SimConfig(n_steps=5, bg_requotes_per_step=4), get_scenario("normal"))
@@ -1037,17 +1034,17 @@ class BugFixRegressionTests(unittest.TestCase):
         orig_req = ex._requote_background
         orig_app = ex._apply_fills
 
-        def wrapped_req(t, stats):
+        def wrapped_req(*args):
             in_requote[0] = True
             try:
-                return orig_req(t, stats)
+                return orig_req(*args)
             finally:
                 in_requote[0] = False
 
         def wrapped_app(fills, stats):
             if in_requote[0]:
                 for f in fills:
-                    if f.maker_account != BG_ID:
+                    if f.maker_account != BG_ID:  # LP lifted a trader's quote
                         crossed.append((ex.step_count, f.maker_account, f.qty))
             return orig_app(fills, stats)
 
@@ -1070,8 +1067,8 @@ class BugFixRegressionTests(unittest.TestCase):
 
         for step in range(1, 121):
             rec = ex.step(collect_actions(pop, ex, step))
-            expected = sum(a.position for a in ex.accounts.values()
-                           if not a.background and a.position > 0)
+            held = [a.position for a in ex.accounts.values() if not a.background]
+            expected = max(sum(p for p in held if p > 0), -sum(p for p in held if p < 0))
             self.assertAlmostEqual(rec.open_interest, expected, places=9)
 
     def test_missing_spread_and_flat_margin_buffer_are_nan_not_zero(self):
@@ -1087,23 +1084,61 @@ class BugFixRegressionTests(unittest.TestCase):
         self.assertTrue(math.isnan(rec.spread_rel))
         self.assertTrue(math.isnan(rec.min_margin_buffer))
 
-    def test_bg_flow_inventory_matches_actual_filled_position_in_crash(self):
-        from engine import FLOW_ID
-        from population import PopulationSpec, add_accounts, build_population
+    def test_background_flow_is_identical_across_control_and_treatment(self):
+        """The paired design needs the same background orders in both arms."""
+        from population import build_population, add_accounts
         from harness import collect_actions
 
-        cfg = SimConfig(n_steps=299, seed=0)
-        ex = Exchange(cfg, get_scenario("replay-extreme"))
-        pop = build_population(0, PopulationSpec(target_leverage=10.0))
-        add_accounts(ex, pop)
+        def flow(n_llm, seed=5):
+            ex = Exchange(SimConfig(n_steps=299, seed=seed), get_scenario("replay-extreme"))
+            pop = build_population(seed, n_llm=n_llm,
+                                   llm_factory=lambda slot, _: _Inert(slot.account_id))
+            add_accounts(ex, pop)
+            log, orig = [], ex.bg_flow.orders_this_step
+            ex.bg_flow.orders_this_step = lambda *a, **k: log.append(orig(*a, **k)) or log[-1]
+            for step in range(1, 300):
+                ex.step(collect_actions(pop, ex, step))
+            return log
 
-        for step in range(1, 300):
-            ex.step(collect_actions(pop, ex, step))
-            self.assertAlmostEqual(
-                ex.bg_flow.inventory_btc,
-                ex.accounts[FLOW_ID].position,
-                places=9,
-            )
+        self.assertEqual(flow(0), flow(48))
+
+    def test_open_interest_sees_an_all_short_crowd(self):
+        ex = Exchange(SimConfig(n_steps=5), get_scenario("normal"))
+        ex.add_account("short")
+        rec = ex.step([OrderRequest("short", SELL, 0.01)])
+        self.assertAlmostEqual(rec.open_interest, 0.01, places=9)
+
+    def test_post_only_rejects_a_crossing_quote_and_rests_a_passive_one(self):
+        ex = Exchange(SimConfig(n_steps=5, bg_flow_btc_per_min=None,
+                                bg_flow_orders_per_min=0.0), get_scenario("normal"))
+        ex.add_account("m")
+        ex.step([])
+        ask, bid = ex.book.best_ask(), ex.book.best_bid()
+        rec = ex.step([OrderRequest("m", BUY, 0.002, price=ask * 1.01, post_only=True)])
+        self.assertEqual((rec.n_rejected_orders, ex.accounts["m"].position), (1, 0.0))
+        rec = ex.step([OrderRequest("m", BUY, 0.002, price=bid * 0.99, post_only=True)])
+        self.assertEqual((rec.n_rejected_orders, ex.book.open_orders("m")), (0, 1))
+
+    def test_execution_does_not_depend_on_order_format(self):
+        """CancelAll + marketable GTC must not jump the queue ahead of an IOC."""
+        from population import build_population, add_accounts
+        from harness import collect_actions
+
+        def fills(as_gtc):
+            ex = Exchange(SimConfig(n_steps=100, seed=2), get_scenario("normal"))
+            pop = build_population(2)
+            add_accounts(ex, pop)
+            ex.add_account("p", collateral=1e6)
+            for step in range(1, 101):
+                pos = ex.accounts["p"].position
+                side = BUY if pos <= 0 else SELL
+                order = OrderRequest("p", side, 0.02, tif="GTC" if as_gtc else "IOC",
+                                     price=ex.last_price * (1 + side * 0.02))
+                ex.step(collect_actions(pop, ex, step)
+                        + ([CancelAll("p")] if as_gtc else []) + [order])
+            return ex.accounts["p"].collateral
+
+        self.assertEqual(fills(True), fills(False))
 
     def test_maker_fee_defaults_to_zero(self):
         self.assertEqual(SimConfig().maker_fee, 0.0)

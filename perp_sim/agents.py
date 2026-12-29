@@ -168,6 +168,10 @@ class MakerAgent:
     LP's `bg_walkaway` was a crude proxy for it; this is the behaviour itself,
     on an agent that can run out of money.
 
+    Quotes are post-only, as a real maker's are: if the market moved since the
+    maker looked, a quote that would now trade on arrival is rejected and that
+    side stays empty until next minute.
+
     It quotes one level per side. Near depth comes from there being several
     makers, not from one maker quoting a ladder -- so losing a few of them
     thins the touch, which is the point.
@@ -225,8 +229,10 @@ class MakerAgent:
 
         if pos < limit and size > 0:
             actions.append(OrderRequest(self.account_id, BUY, size,
-                                        price=centre * (1 - buy_half)))
+                                        price=centre * (1 - buy_half),
+                                        post_only=True))
         if pos > -limit and size > 0:
             actions.append(OrderRequest(self.account_id, SELL, size,
-                                        price=centre * (1 + sell_half)))
+                                        price=centre * (1 + sell_half),
+                                        post_only=True))
         return actions
