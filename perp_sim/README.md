@@ -132,45 +132,40 @@ Current output (5 seeds / 3 seeds):
 ### Where the market now sits vs real BTC
 
 Not targets — these are not fitted — but recorded so drift is visible. **These are
-the numbers to quote; anything measured before the depth change (`bg_depth_btc`
-0.5 → 0.604) does not apply.** Normal scenario, 600 steps, seeds 0–11, measured
-on the current engine:
+the numbers to quote; anything measured at another depth does not apply.**
+`bg_depth_btc` = 0.5. Normal scenario, 600 steps, seeds 0–11, measured on the
+current engine:
 
 | | mean | sd | real BTC | note |
 |---|---|---|---|---|
-| kurtosis | **12.15** | 6.28 | 10.6 | fat tails present |
-| volatility clustering (ACF1 of r²) | **0.169** | 0.069 | 0.275 | weaker than real |
-| price-impact R² | **0.140** | 0.046 | 0.36 | 2.6× too low — see open issues |
-| hourly volatility | **0.00345** | 0.00037 | 0.0026 | 1.33× real |
-| near depth per side | **0.525 BTC** | 0.019 | 0.492 (scaled) | |
-| volume | **0.174 BTC/min** | 0.013 | 0.194 (scaled) | |
-| **turnover** (volume / near depth) | **0.331** | 0.026 | **0.395** | the scale-free anchor; 16% low, see below |
+| kurtosis | **11.92** | 3.68 | 10.6 | fat tails present |
+| volatility clustering (ACF1 of r²) | **0.264** | 0.094 | 0.275 | close to real |
+| price-impact R² | **0.164** | 0.042 | 0.36 | 2.2× too low — see open issues |
+| hourly volatility | **0.00409** | 0.00044 | 0.0026 | 1.57× real, the cost of this depth |
+| near depth per side | **0.431 BTC** | 0.016 | 0.492 (scaled) | 12% low |
+| volume | **0.174 BTC/min** | 0.013 | 0.194 (scaled) | 10% low |
+| **turnover** (volume / near depth) | **0.404** | 0.031 | **0.395** | the scale-free anchor; 2% high |
 | relative spread | **3.02e-06** | 1.7e-08 | 8.8e-07 | 3.4× wide |
-| flat minutes | **6.81%** | 1.12 | 3.8% | |
+| flat minutes | **6.83%** | 0.99 | 3.8% | |
 | volume dispersion (CV) | **1.192** | 0.056 | ~1.0 | |
-| one-sided book (no depth in band on a side) | **0.25%** | 0.19 | ~0% | was 28–46% in Phase 0 |
-| matching events per run | 5,732 | 380 | — | `n_trades` |
+| one-sided book (no depth in band on a side) | **0.56%** | 0.49 | ~0% | was 28–46% in Phase 0 |
+| matching events per run | 5,984 | 387 | — | `n_trades` |
 | taker orders per run | 4,059 | 317 | — | `n_taker_orders` |
 
-`n_trades / n_taker_orders` = **1.41**: one aggressive order crosses 1.4 price
+`n_trades / n_taker_orders` = **1.47**: one aggressive order crosses 1.5 price
 levels on average. Compare trades-per-minute against real data using the TAKER
 column, not `n_trades`.
 
-**Turnover is no longer on its anchor, and the earlier match was partly a bug.**
-The LP used to lift maker quotes that were already being cancelled (~945 times a
-run) and stale maker quotes used to hit the LP (~3,820 times), so 12% of volume
-and about half of all "taker orders" were market makers trading with each other.
-`bg_depth_btc` = 0.604 was chosen against that inflated volume (0.386 against a
-real 0.395). With those trades gone it gives 0.331; 0.50 gives 0.404. The value
-is left at 0.604 here because re-deriving it is a team decision.
+**Why depth is 0.5.** Chosen December 2026. It was 0.604 for a while,
+chosen when the LP and the makers were trading with each other by mistake (~945
+LP-lifts-maker and ~3,820 maker-hits-LP trades a run, 12% of volume). With that
+bug fixed, 0.604 gives turnover 0.331 and 0.5 gives 0.404, against a real 0.395.
+The cost is hourly volatility: 1.57× real instead of 1.33×.
+`engine/scenarios.py` has the paired table.
 
-The maker, re-quote, depth and exposure tables were re-run after this change, at
-`bg_depth_btc` = 0.604. **If the depth setting changes, all of them need
-re-running.** Other figures in this README may still predate it.
-
-Two of these moved the wrong way when depth went to 0.604 — clustering 0.253 →
-0.187 and impact R² 0.113 → 0.084 — in exchange for turnover landing on the real
-value. `engine/scenarios.py` has the paired 12-seed table and the reasoning.
+The maker, re-quote, forced-selling and exposure tables below were measured at 0.5.
+**If the depth setting changes, all of them need re-running.** Other figures in
+this README may predate it.
 
 Almost none of the earlier gain came from deleted code. It came from putting
 trader capital on the same scale as the book ($1,000 × 50 instead of $5k–20k × 100).
@@ -288,9 +283,9 @@ liquidation engine on and off, so the only difference is forced selling.
 
 | | price drawdown |
 |---|---|
-| liquidations ON | −13.25% |
-| liquidations OFF | −12.13% |
-| **caused by forced selling** | **−1.13 pp** (t = −5.0) |
+| liquidations ON | −13.92% |
+| liquidations OFF | −11.98% |
+| **caused by forced selling** | **−1.94 pp** (t = −8.7) |
 
 Forced selling deepens the fall by more than a percentage point beyond what the
 index move alone produces, liquidations span up to 10 consecutive minutes, and
@@ -358,9 +353,9 @@ nothing at all drives risk monotonically to zero (`replay-extreme`, 299 steps,
 
 | n_llm | liq events | accounts liq | bad debt |
 |---|---|---|---|
-| 0 | 6.4 | 4.4 | 271 |
-| 10 | 4.3 | 3.2 | 224 |
-| 20 | 2.8 | 2.0 | 159 |
+| 0 | 8.5 | 4.8 | 328 |
+| 10 | 5.3 | 3.4 | 241 |
+| 20 | 3.5 | 2.3 | 171 |
 | 40 | 0.0 | 0.0 | 0 |
 
 That is not a bug — it is what replace-not-add *means*, and a market where
@@ -373,9 +368,9 @@ that size once and hold, full swap (n_llm=40), same 20 seeds:
 
 | agents | exposure ratio | liq events | bad debt |
 |---|---|---|---|
-| scripted control | 1.00 | 6.4 | 271 |
-| hold, in the seat's own direction | 1.00 | 6.8 (t = 1.0) | 251 (t = −0.7) |
-| hold, all long | 0.96 | 20.6 (t = 6.9) | 641 (t = 3.9) |
+| scripted control | 1.00 | 8.5 | 328 |
+| hold, in the seat's own direction | 1.00 | 8.8 (t = 1.0) | 309 (t = −0.6) |
+| hold, all long | 0.97 | 25.2 (t = 7.4) | 870 (t = 4.8) |
 
 An earlier version of this section reported 8.6 → 36.8 liquidations as the effect
 of holding exposure fixed. Those agents were all long, so most of that was the
@@ -626,26 +621,26 @@ tail that keeps a cascade representable.
 | | no makers | **with makers** | real |
 |---|---|---|---|
 | median spread | 1.0e-6 (1.2x) | **3.0e-6 (3.4x)** | 8.8e-7 |
-| flat minutes | 1.2% | **6.8%** | 3.8% |
+| flat minutes | 1.3% | **6.8%** | 3.8% |
 | volume coeff of variation | 1.20 | **1.19** | ~1.0 |
-| hourly volatility | 0.00347 | **0.00345** | 0.00260 |
-| near depth | 0.518 | **0.525** | 0.49 |
-| kurtosis | 11.6 | **12.2** | 10.6 |
-| vol clustering ACF1 | 0.212 | **0.169** | 0.275 |
-| price-impact R² | 0.137 | **0.140** | 0.360 |
+| hourly volatility | 0.00424 | **0.00409** | 0.00260 |
+| near depth | 0.424 | **0.431** | 0.49 |
+| kurtosis | 13.8 | **11.9** | 10.6 |
+| vol clustering ACF1 | 0.284 | **0.264** | 0.275 |
+| price-impact R² | 0.173 | **0.164** | 0.360 |
 
 **In a calm market the makers no longer earn their place on these numbers.** The
 original table showed them improving the spread 37x at a cost in impact R². The
 current engine shows neither: without makers the spread is already near real, and
-R² is the same. The no-makers column is identical before and after the LP/maker
+R² is about the same. The no-makers column is identical before and after the LP/maker
 crossing fix, so the change came earlier. What makers still add is the behaviour
 the LP cannot have: finite capital and withdrawal under stress. Whether that is
 worth keeping is an open team question.
 
-Cascades still amplify (stress, 10x, `long_bias=0.7`, 12 seeds: dip −8.53% with
-liquidations against −7.07% without, so −1.46 pp attributable to forced selling,
-t = −7.8) and the power check still responds (distinct accounts liquidated 0 / 0 /
-2.0 / 11.3 / 15.7 / 23.7 / 25.0 across 2x to 20x).
+Cascades still amplify (stress, 10x, `long_bias=0.7`, 12 seeds: dip −8.59% with
+liquidations against −7.02% without, so −1.57 pp attributable to forced selling,
+t = −10.9) and the power check still responds (distinct accounts liquidated 0 / 0 /
+2.7 / 11.3 / 16.0 / 23.7 / 25.0 across 2x to 20x).
 
 **Quote size is the trap.** Makers must own the *touch*, not the *depth*. At 0.05
 BTC each, ten makers put 0.5 BTC at the touch against ~0.23 BTC/min of flow,
@@ -753,12 +748,12 @@ Re-measured with participant makers in the market (12 seeds):
 
 | re-quotes/step | spread | near depth | impact R² | hourly vol |
 |---|---|---|---|---|
-| **1 (default)** | 3.0e-6 | 0.525 | **0.140** | 0.0034 |
-| 2 | 1.0e-6 | 0.550 | 0.059 | 0.0032 |
-| 6 | **1.0e-6** | **0.567** | **0.020** | **0.0030** |
+| **1 (default)** | 3.0e-6 | 0.431 | **0.164** | 0.0041 |
+| 2 | 1.5e-6 | 0.455 | 0.087 | 0.0035 |
+| 6 | **1.0e-6** | **0.471** | **0.031** | **0.0031** |
 | *real BTC* | *8.8e-7* | *0.49* | *0.360* | *0.0026* |
 
-A 3x better spread for a 7x worse price impact. Stays off.
+A 3x better spread for a 5x worse price impact. Stays off.
 
 The original measurement, before the makers existed (5 seeds):
 
