@@ -621,15 +621,17 @@ class IntraStepReplenishmentTests(unittest.TestCase):
 
         It does tighten the spread, but it buys that by handing the market k
         times the liquidity, and the price then stops reacting to trading at
-        all. Measured over 8 seeds with participant makers present: spread
-        3.2e-6 -> 1.0e-6 while impact R^2 falls 0.112 -> 0.003. (Before the
-        makers existed the spread gain was 100x and the impact cost 11x; the
-        makers took most of the benefit and left the cost.)"""
+        all. Measured over 40 seeds at depth 0.5: impact R^2 falls 0.163 ->
+        0.028, a factor of 5.8.
+
+        Averaged over seeds on purpose: one run's ratio measures the seed. The
+        eight disjoint 5-seed means ranged from 4.8x to 7.7x, so a factor of 3
+        is clear of the noise and still fails if the collapse goes away."""
         import statistics as stats
         from run import run as run_sim
 
-        def measure(k):
-            ex, _ = run_sim("normal", 600, seed=0,
+        def measure(k, seed):
+            ex, _ = run_sim("normal", 600, seed=seed,
                             cfg_overrides={"bg_requotes_per_step": k})
             recs = ex.records
             spread = stats.median([r.spread_rel for r in recs if r.spread_rel > 0])
@@ -644,10 +646,14 @@ class IntraStepReplenishmentTests(unittest.TestCase):
             ss_tot = sum((y - my) ** 2 for y in ys)
             return spread, 1 - ss_res / ss_tot
 
-        s1, r1 = measure(1)
-        s6, r6 = measure(6)
+        def mean_over_seeds(k):
+            pairs = [measure(k, seed) for seed in range(5)]
+            return [stats.mean(column) for column in zip(*pairs)]
+
+        s1, r1 = mean_over_seeds(1)
+        s6, r6 = mean_over_seeds(6)
         self.assertLess(s6, s1)                 # the spread does improve
-        self.assertLess(r6, r1 / 5)             # and price impact collapses
+        self.assertLess(r6, r1 / 3)             # and price impact collapses
 
     def test_chunking_covers_every_request_exactly_once(self):
         ex = Exchange(SimConfig(n_steps=5, bg_requotes_per_step=4), get_scenario("normal"))

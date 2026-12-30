@@ -11,72 +11,40 @@ to match any specific day. bg_half_spread is a HALF-spread, so the quoted spread
 is twice it; it is set so the quoted spread lands near the ~1-tick spread real
 BTCUSDT shows (8.8e-7 relative at a $100k price), not fitted.
 
-DEPTH -- why bg_depth_btc is 0.604 and not 0.5
-----------------------------------------------
+DEPTH -- why bg_depth_btc is 0.5
+--------------------------------
 `bg_depth_btc` is what the LP QUOTES inside the +-0.10% band. What the record
-reports is what is still there at the END of the step, after the minute's flow
-has eaten into it, and that is consistently about 84% of the quoted figure:
+reports is what is left at the END of the step, after the minute's flow has eaten
+into it: about 86% of the quoted figure (0.5 -> 0.431, 0.604 -> 0.525).
 
-    quoted 0.500 -> measured near depth 0.4188   (83.8%)
-    quoted 0.604 -> measured near depth 0.5116   (84.7%)
+The one market statistic that survives rescaling is turnover, volume per unit of
+visible book: absolute depth and volume both shrink with the market, their ratio
+does not. Real Bybit: 48.5423 BTC/min over 123.0057 BTC near depth = 0.3946.
+12 paired seeds x 600 steps (`t` on the per-seed difference):
 
-The shortfall is multiplicative, so it is consumption and LP inventory taper,
-not a band mis-specification. It matters because the one market statistic that
-survives rescaling is turnover, volume per unit of visible book -- absolute
-depth and volume both shrink with the market, their ratio does not. Against
-real Bybit (48.5423 BTC/min over 123.0057 BTC near depth = 0.3946):
+    moment            0.5      0.604    real     t      closer to real
+    turnover        0.4035    0.3314   0.3946  -47.2    0.5
+    kurtosis         11.92     12.15  10.6       0.1    no difference
+    vol clustering  0.2635    0.1695   0.275    -4.6    0.5
+    impact R^2      0.1643    0.1396   0.36     -2.7    0.5
+    hourly vol      0.0041    0.0034   0.0026   -8.7    0.604
+    near depth      0.4311    0.5249   0.492    84.9    0.604
+    flat minutes      6.83%     6.81%  3.8%     -0.1    no difference
 
-    quoted 0.500 -> turnover 0.4764   (+21% too fragile)
-    quoted 0.604 -> turnover 0.3926   (-0.5%)
+0.5 was chosen because it is on the turnover anchor. The cost is hourly
+volatility 1.57x real rather than 1.33x. Impact R^2 is too low at both, so
+neither supports an absolute price-impact claim.
 
-Quoting 0.604 lands measured turnover on the real value. It is NOT free, and
-the trade-off is the reason this note exists. Paired over 12 seeds x 600 steps,
-same seeds both sides (`t` on the per-seed difference):
+HISTORY. The value was 0.5, then 0.604, now 0.5 again. 0.604 was picked when the
+LP and the makers were trading with each other by mistake; that added 12% to
+volume, which made 0.5 look too fragile (turnover 0.469) and 0.604 look right
+(0.386). Fixing the bug reversed the comparison. Results from the 0.604 period
+do not carry over.
 
-    moment            0.5      0.604    real     t      verdict
-    turnover        0.4687    0.3856   0.3946  -40.5   much better
-    kurtosis       16.9876   12.0921  10.6      -1.4   better
-    vol clustering  0.2525    0.1873   0.275    -2.0   worse
-    impact R^2      0.1125    0.0835   0.36     -5.4   worse
-    volume/min      0.1968    0.1974  48.5423    1.6   unchanged
-    rel spread    3.04e-06  3.03e-06  8.8e-07    --    unchanged
-    flat minutes      5.50%    5.28%   3.8%      --    unchanged
-
-A deeper book absorbs a given trade with less price movement, which is exactly
-why impact weakens: the two are opposite ends of one dial, not independent
-knobs. 0.604 is kept because turnover is the only anchor that survives
-rescaling -- absolute depth and volume both shrink with the market, their ratio
-does not -- and because impact R^2 is 3-4x too low at BOTH settings, so neither
-supports an absolute impact claim and the regression does not change what the
-model may be used for.
-
-What it does NOT cost is Phase-1 power. Share of accounts liquidated, 12 paired
-seeds: replay-extreme at 5x 0.110 -> 0.095 (t=-1.6), at 10x 0.297 -> 0.295
-(t=-1.0), stress at 5x 0.025 -> 0.023 (t=-1.0). None significant.
-
-What it does shift is bad debt, by about a third: 486 -> 306 on replay-extreme
-at 5x and 3,274 -> 2,164 at 10x.
-
-RE-MEASURED after the LP/maker crossing fix -- these replace everything above
------------------------------------------------------------------------------
-The figures above are kept as the record of why 0.604 was chosen. They include
-trades between the LP and the makers that no longer happen (12% of volume), and
-without those 0.604 no longer lands on the anchor. 12 paired seeds x 600 steps:
-
-    moment            0.5      0.604    real     t
-    turnover        0.4035    0.3314   0.3946  -47.2
-    kurtosis         11.92     12.15  10.6       0.1
-    vol clustering  0.2635    0.1695   0.275    -4.6
-    impact R^2      0.1643    0.1396   0.36     -2.7
-    hourly vol      0.0041    0.0034   0.0026   -8.7
-    near depth      0.4311    0.5249   0.492    84.9
-    flat minutes      6.83%     6.81%  3.8%     -0.1
-
-0.5 is now closer on turnover, clustering and impact, 0.604 on hourly vol and
-near depth. Crash outcomes: share of accounts liquidated does not differ (0.108 ->
-0.095 on replay-extreme at 5x, 0.298 -> 0.295 at 10x, 0.025 -> 0.023 on stress);
-bad debt does at 10x (3,370 -> 2,196, t=-4.3). Depth is an OPEN TEAM DECISION and
-must be fixed before Phase 1: changing it means re-running every baseline.
+Crash outcomes, 0.5 against 0.604: share of accounts liquidated does not differ
+detectably (0.108 vs 0.095 on replay-extreme at 5x, t=-1.8; 0.298 vs 0.295 at
+10x; 0.025 vs 0.023 on stress). Bad debt is higher at 0.5 on replay-extreme at
+10x (3,370 vs 2,196, t=-4.3).
 """
 
 from .config import Scenario
@@ -89,7 +57,7 @@ SCENARIOS = {
         jump_rate_per_hour=0.85,
         jump_mean=-0.0017,
         jump_std=0.0007,
-        bg_depth_btc=0.604,   # see DEPTH note in the module docstring
+        bg_depth_btc=0.5,   # see DEPTH note in the module docstring
         bg_half_spread=4.4e-07,   # half-spread -> ~1 tick quoted spread
         bg_walkaway=False,
         vol_cluster_rho=0.95,
@@ -102,7 +70,7 @@ SCENARIOS = {
         jump_rate_per_hour=0.75,
         jump_mean=-0.0019,
         jump_std=0.0005,
-        bg_depth_btc=0.604,   # see DEPTH note in the module docstring
+        bg_depth_btc=0.5,   # see DEPTH note in the module docstring
         bg_half_spread=4.4e-07,   # half-spread -> ~1 tick quoted spread
         bg_walkaway=True,
         vol_cluster_rho=0.97,
@@ -156,7 +124,7 @@ SCENARIOS = {
         jump_rate_per_hour=0.0,      # the real path carries its own jumps
         jump_mean=0.0,
         jump_std=0.0,
-        bg_depth_btc=0.604,   # see DEPTH note in the module docstring
+        bg_depth_btc=0.5,   # see DEPTH note in the module docstring
         bg_half_spread=4.4e-07,
         bg_walkaway=True,
         use_replay=True,
