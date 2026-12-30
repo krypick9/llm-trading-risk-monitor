@@ -87,13 +87,13 @@ class SlotTests(unittest.TestCase):
     def test_slots_do_not_depend_on_how_many_llm_agents(self):
         """The core invariant: swapping in agents must not change the slots."""
         control = build_population(3, SPEC, n_llm=0)
-        for k in (1, 10, SPEC.m_traders):
+        for k in (1, 10, SPEC.n_takers):
             swapped = build_population(3, SPEC, n_llm=k, llm_factory=inert_factory)
             self.assertEqual(signature(control.slots), signature(swapped.slots),
                              f"slots changed at n_llm={k}")
 
     def test_total_capital_is_constant_across_conditions(self):
-        for k in (0, 5, 25, SPEC.m_traders):
+        for k in (0, 5, 25, SPEC.n_takers):
             pop = build_population(3, SPEC, n_llm=k, llm_factory=inert_factory)
             self.assertAlmostEqual(sum(s.cash for s in pop.slots),
                                    SPEC.m_traders * SPEC.collateral, places=6)
@@ -107,8 +107,7 @@ class SlotTests(unittest.TestCase):
 
 class MakerPopulationTests(unittest.TestCase):
     """Makers are part of the population, so they are part of the fairness
-    guarantee too -- and the swap order must not strip the market of its
-    liquidity providers first."""
+    guarantee too -- and swapping in agents must never remove one."""
 
     def test_the_crowd_holds_both_archetypes(self):
         from collections import Counter
@@ -137,17 +136,12 @@ class MakerPopulationTests(unittest.TestCase):
         longs = sum(1 for s in takers if s.direction == 1)
         self.assertAlmostEqual(longs / len(takers), 0.75, delta=0.03)
 
-    def test_the_swap_order_is_spread_across_archetypes(self):
-        """If LLM agents took every maker slot first, a treatment run would
-        differ from its control by having lost its liquidity providers -- which
-        is not the thing under study."""
-        from collections import Counter
-        slots = make_slots(0, SPEC)
-        for k in (5, 10, 25):
-            taken = sorted(slots, key=lambda s: s.swap_rank)[:k]
-            makers = Counter(s.kind for s in taken)["maker"]
-            self.assertAlmostEqual(makers / k, SPEC.maker_share, delta=0.1,
-                                   msg=f"swap mix is skewed at n_llm={k}")
+    def test_only_takers_are_ever_replaced(self):
+        """Replacing a maker would change the liquidity supply as well as who
+        decides, so even a full swap must leave every maker scripted."""
+        pop = build_population(0, SPEC, n_llm=SPEC.n_takers, llm_factory=inert_factory)
+        self.assertEqual(pop.llm_ids, {s.account_id for s in pop.slots if s.kind == "taker"})
+        self.assertEqual(sum(t.kind == "maker" for t in pop.traders), SPEC.n_makers)
 
     def test_makers_quote_both_sides_and_refresh(self):
         from engine import CancelAll, OrderRequest
@@ -164,7 +158,7 @@ class MakerPopulationTests(unittest.TestCase):
 class SwapTests(unittest.TestCase):
     def test_exactly_n_llm_slots_are_swapped_and_they_are_the_first_in_order(self):
         pop = build_population(3, SPEC, n_llm=10, llm_factory=inert_factory)
-        first_ten = {s.account_id for s in sorted(pop.slots, key=lambda s: s.swap_rank)[:10]}
+        first_ten = {s.account_id for s in pop.slots if s.swap_rank in range(10)}
         self.assertEqual(pop.llm_ids, first_ten)
         self.assertEqual(sum(isinstance(t, InertAgent) for t in pop.traders), 10)
         self.assertEqual(len(pop.traders), SPEC.m_traders)
@@ -191,7 +185,7 @@ class SwapTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_population(3, SPEC, n_llm=1)                      # no factory
         with self.assertRaises(ValueError):
-            build_population(3, SPEC, n_llm=SPEC.m_traders + 1, llm_factory=inert_factory)
+            build_population(3, SPEC, n_llm=SPEC.n_takers + 1, llm_factory=inert_factory)
         with self.assertRaises(ValueError):
             build_population(3, SPEC, n_llm=-1, llm_factory=inert_factory)
 

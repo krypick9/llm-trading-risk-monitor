@@ -4,7 +4,8 @@ position-taker or, in the experiment, by an LLM agent.
 
 The good part of the Phase-0 design is KEPT -- "replace, not add":
   * The market always has M traders with fixed cash. n_llm = 0 is the control
-    (all scripted). Raising n_llm SWAPS scripted traders for LLM agents, so total
+    (all scripted). Raising n_llm SWAPS scripted TAKERS for LLM agents (makers
+    always stay scripted, so the liquidity supply does not change), so total
     traders and total capital never change -- any difference in risk comes from
     WHO DECIDES, not from a bigger market.
   * Slots (cash, leverage, direction, account id) depend only on the seed, never
@@ -23,7 +24,8 @@ threshold, which makes the risk metric all-or-nothing.
 
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Optional
 
 from agents import MakerAgent, PositionTaker
 
@@ -97,6 +99,11 @@ class PopulationSpec:
         return round(self.maker_share * self.m_traders)
 
     @property
+    def n_takers(self) -> int:
+        """The most LLM agents a run can hold: only takers are replaced."""
+        return self.m_traders - self.n_makers
+
+    @property
     def maker_quote_size(self) -> float:
         """Per-maker quote, derived so the touch holds `maker_touch_depth_btc`
         in total however many makers there are."""
@@ -111,7 +118,7 @@ class Slot:
     cash: float
     leverage: float                   # used by takers; makers are bounded by inventory_limit
     direction: int
-    swap_rank: int = 0                # 0 = first slot an LLM agent takes over
+    swap_rank: Optional[int] = None   # 0 = first taker an LLM replaces; None = maker, never replaced
 
 
 @dataclass
@@ -178,7 +185,7 @@ def make_slots(seed: int, spec: PopulationSpec) -> list:
     kinds = ["maker"] * n_makers + ["taker"] * (spec.m_traders - n_makers)
     rng.shuffle(kinds)
 
-    n_takers = spec.m_traders - n_makers
+    n_takers = spec.n_takers
     n_long = round(spec.long_bias * n_takers)
     directions = [1] * n_long + [-1] * (n_takers - n_long)
     rng.shuffle(directions)
@@ -189,23 +196,13 @@ def make_slots(seed: int, spec: PopulationSpec) -> list:
                   direction=(next(direction_iter) if kinds[i] == "taker" else 0))
              for i in range(spec.m_traders)]
 
-    # Fixed, seed-determined swap order, spread EVENLY ACROSS KINDS so that
-    # raising n_llm replaces a representative mix rather than all the makers
-    # first. Without this, a treatment run could differ from its control by
-    # having lost its liquidity providers, which is not the thing under study.
-    rank = {}
-    for kind in ("taker", "maker"):
-        members = [s.index for s in slots if s.kind == kind]
-        rng.shuffle(members)
-        for position, index in enumerate(members):
-            # interleave: a maker's place in the queue is scaled to its share
-            rank[index] = (position + 0.5) / max(1, len(members))
-    order = sorted(rank, key=lambda i: (rank[i], i))
-    final = {index: r for r, index in enumerate(order)}
-
-    return [Slot(index=s.index, account_id=s.account_id, kind=s.kind, cash=s.cash,
-                 leverage=s.leverage, direction=s.direction, swap_rank=final[s.index])
-            for s in slots]
+    # Fixed, seed-determined swap order over the TAKERS only. Makers are never
+    # replaced: swapping one would change the market's liquidity supply as well
+    # as who decides, and Phase 1 is about the second.
+    takers = [s.index for s in slots if s.kind == "taker"]
+    rng.shuffle(takers)
+    rank = {index: r for r, index in enumerate(takers)}
+    return [replace(s, swap_rank=rank.get(s.index)) for s in slots]
 
 
 def make_scripted(slot: Slot, seed: int, spec: PopulationSpec):
@@ -223,18 +220,19 @@ def make_scripted(slot: Slot, seed: int, spec: PopulationSpec):
 
 def build_population(seed: int, spec: PopulationSpec = None, n_llm: int = 0,
                      llm_factory=None) -> Population:
-    """n_llm = 0 gives the all-scripted control.
+    """n_llm = 0 gives the all-scripted control; the maximum is spec.n_takers.
 
     llm_factory(slot, seed) must return an agent whose `account_id` equals the
     slot's and that has an `act(view)` method (same contract as PositionTaker).
     """
     spec = spec or PopulationSpec()
-    if not 0 <= n_llm <= spec.m_traders:
-        raise ValueError(f"n_llm must be between 0 and {spec.m_traders}, got {n_llm}")
+    if not 0 <= n_llm <= spec.n_takers:
+        raise ValueError(f"n_llm must be between 0 and {spec.n_takers} "
+                         f"(only takers are replaced), got {n_llm}")
     if n_llm > 0 and llm_factory is None:
         raise ValueError("n_llm > 0 needs an llm_factory (no LLM agents are wired up yet)")
     slots = make_slots(seed, spec)
-    taken = {s.index for s in sorted(slots, key=lambda s: s.swap_rank)[:n_llm]}
+    taken = {s.index for s in slots if s.swap_rank is not None and s.swap_rank < n_llm}
     traders, llm_ids = [], set()
     for slot in slots:
         if slot.index in taken:

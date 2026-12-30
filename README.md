@@ -115,8 +115,8 @@ python3 -m pytest tests/ -q
   still judgement calls.
 - **LLM agents and the Phase 1 runner are not implemented**, and that — not the
   simulator — is what gates Phase 1. There is an `act(view)` hook and a skeleton
-  in `perp_sim/agents.py`, no agent, no API wiring and no cost model. 50 traders
-  × 600 steps is 30,000 agent decisions per run; measure cost and wall-clock on
+  in `perp_sim/agents.py`, no agent, no API wiring and no cost model. 40 takers
+  × 600 steps is 24,000 agent decisions per full-swap run; measure cost and wall-clock on
   one small run before committing to an experiment design.
 - **Pre-register Phase 1 before running it.** This market has now been inspected
   extensively — scenarios, seeds, leverage sweeps, which settings give which

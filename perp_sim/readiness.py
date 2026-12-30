@@ -19,9 +19,9 @@ positions, and section 6 checks that the harness can distinguish an agent that
 HELD less from one that DECIDED differently -- without which an inert agent and
 a prudent one produce the same result.
 
-Three things it cannot test, because they are decisions rather than code: which
-outcome metric is pre-registered, whether agents should take maker slots, and
-whether anyone other than the author has reviewed the model.
+Two things it cannot test, because they are decisions rather than code: which
+outcome metric is pre-registered, and whether anyone other than the author has
+reviewed the model.
 """
 
 import dataclasses
@@ -48,7 +48,7 @@ print("1. Identical-twin swap (does the swap machinery itself change anything?)"
 def twin_factory(slot, seed):
     return make_scripted(slot, seed, SPEC)       # exactly what it replaces
 base,_ = run("stress", 300, seed=3, spec=SPEC)
-for k in (1, 10, 50):
+for k in (1, 10, SPEC.n_takers):
     swapped,_ = run("stress", 300, seed=3, spec=SPEC, n_llm=k, llm_factory=twin_factory)
     same = ([r.last_price for r in base.records] == [r.last_price for r in swapped.records]
             and base.bad_debt == swapped.bad_debt
@@ -93,8 +93,8 @@ class Counting:
 t0 = time.time()
 run("stress", 600, seed=0, spec=SPEC, n_llm=10, llm_factory=lambda s,_: Counting(s.account_id))
 el = time.time() - t0
-per_full = int(calls["n"] * (SPEC.m_traders / 10))
-print(f"         {calls['n']:,} agent calls at n_llm=10; {per_full:,} at a full swap (n_llm={SPEC.m_traders})")
+per_full = int(calls["n"] * (SPEC.n_takers / 10))
+print(f"         {calls['n']:,} agent calls at n_llm=10; {per_full:,} at a full swap (n_llm={SPEC.n_takers})")
 print(f"         harness overhead {el:.2f}s per run (excludes any API time)")
 print(f"         {'':<14}{'n_llm=10':>22}{'full swap':>22}")
 for sec, cost in ((1.0, 0.002), (0.5, 0.001)):
@@ -191,7 +191,7 @@ def reenter_factory(slot, seed):
 # only state in which "re-funded from nothing" can happen at all.
 STRESSED = dataclasses.replace(SPEC, target_leverage=10.0)
 cfg = SimConfig(n_steps=299, seed=0)
-pop = build_population(0, STRESSED, n_llm=STRESSED.m_traders, llm_factory=reenter_factory)
+pop = build_population(0, STRESSED, n_llm=STRESSED.n_takers, llm_factory=reenter_factory)
 ex = Exchange(cfg, get_scenario("replay-extreme"))
 add_accounts(ex, pop)
 wiped, regrew = set(), []

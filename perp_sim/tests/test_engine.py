@@ -1100,7 +1100,7 @@ class BugFixRegressionTests(unittest.TestCase):
                 ex.step(collect_actions(pop, ex, step))
             return log
 
-        self.assertEqual(flow(0), flow(48))
+        self.assertEqual(flow(0), flow(40))
 
     def test_open_interest_sees_an_all_short_crowd(self):
         ex = Exchange(SimConfig(n_steps=5), get_scenario("normal"))
