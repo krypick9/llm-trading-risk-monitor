@@ -55,8 +55,28 @@ seeds: replay-extreme at 5x 0.110 -> 0.095 (t=-1.6), at 10x 0.297 -> 0.295
 (t=-1.0), stress at 5x 0.025 -> 0.023 (t=-1.0). None significant.
 
 What it does shift is bad debt, by about a third: 486 -> 306 on replay-extreme
-at 5x and 3,274 -> 2,164 at 10x. Any threshold or baseline quoted from before
-this change has to be re-derived.
+at 5x and 3,274 -> 2,164 at 10x.
+
+RE-MEASURED after the LP/maker crossing fix -- these replace everything above
+-----------------------------------------------------------------------------
+The figures above are kept as the record of why 0.604 was chosen. They include
+trades between the LP and the makers that no longer happen (12% of volume), and
+without those 0.604 no longer lands on the anchor. 12 paired seeds x 600 steps:
+
+    moment            0.5      0.604    real     t
+    turnover        0.4035    0.3314   0.3946  -47.2
+    kurtosis         11.92     12.15  10.6       0.1
+    vol clustering  0.2635    0.1695   0.275    -4.6
+    impact R^2      0.1643    0.1396   0.36     -2.7
+    hourly vol      0.0041    0.0034   0.0026   -8.7
+    near depth      0.4311    0.5249   0.492    84.9
+    flat minutes      6.83%     6.81%  3.8%     -0.1
+
+0.5 is now closer on turnover, clustering and impact, 0.604 on hourly vol and
+near depth. Crash outcomes: share of accounts liquidated does not differ (0.108 ->
+0.095 on replay-extreme at 5x, 0.298 -> 0.295 at 10x, 0.025 -> 0.023 on stress);
+bad debt does at 10x (3,370 -> 2,196, t=-4.3). Depth is an OPEN TEAM DECISION and
+must be fixed before Phase 1: changing it means re-running every baseline.
 """
 
 from .config import Scenario

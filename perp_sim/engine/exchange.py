@@ -45,6 +45,7 @@ class OrderRequest:
     tif: str = "GTC"
     reduce_only: bool = False
     ttl_steps: Optional[int] = None
+    post_only: bool = False            # reject instead of trading on arrival
 
 
 @dataclass
@@ -262,7 +263,13 @@ class Exchange:
         )
 
     def _open_interest(self) -> float:
-        return sum(a.position for a in self.accounts.values() if a.position > 0)
+        """Traders' open interest: the larger of their total longs and shorts.
+
+        The background LP and flow are excluded, so the traders' two sides need
+        not match -- the background holds the difference. Counting longs alone
+        would report ~0 for a crowd that is entirely short."""
+        held = [a.position for a in self.accounts.values() if not a.background]
+        return max(sum(p for p in held if p > 0), -sum(p for p in held if p < 0))
 
     # ---- one tick of the clock --------------------------------------------
     def step(self, actions: list) -> StepRecord:
@@ -276,11 +283,23 @@ class Exchange:
         self.index_history.append(self.index_price)
         self.book.expire(t)
         self.bg_absorbed_step = {BUY: 0.0, SELL: 0.0}
-        self._requote_background(t, stats)
 
+        # Order of events inside a minute, and why:
+        #   1. note where the participants' touch was, for the LP to stand behind
+        #   2. process cancellations, so a quote its owner is pulling this minute
+        #      cannot be lifted by the LP first
+        #   3. the LP quotes behind that touch
+        #   4. every new order -- maker, taker and background flow alike --
+        #      arrives in one shuffled queue. Makers stay out of the LP's quotes
+        #      by sending post-only orders, not by being moved to the front:
+        #      queue position must not depend on who an order came from, or an
+        #      LLM's choice of order format would change its execution.
+        participant_half = self._participant_half_spread()
         for action in actions:
             if isinstance(action, CancelAll):
                 self.book.cancel_account(action.account_id)
+        self._requote_background(t, stats, participant_half)
+
         requests = [a for a in actions if isinstance(a, OrderRequest)]
         requests += self._background_flow_orders(t)
         self.rng_arrival.shuffle(requests)
@@ -344,6 +363,10 @@ class Exchange:
         qty = self._floor_lot(req.qty)
         price = None if req.price is None else self.book.round_price(req.price)
 
+        if req.post_only and self._would_trade(req.side, price):
+            stats.n_rejected += 1
+            return
+
         if req.reduce_only:
             pos = acct.position
             if pos == 0 or (pos > 0) == (req.side > 0):
@@ -369,6 +392,13 @@ class Exchange:
             stats.n_sells += 1
         self.order_log.append((t, acct.id, req.side, qty, price))
         self._apply_fills(self.book.submit(order), stats)
+
+    def _would_trade(self, side: int, price: Optional[float]) -> bool:
+        """Would an order at this price match on arrival? (None = market order)"""
+        if price is None:
+            return True
+        opposite = self.book.best_ask() if side == BUY else self.book.best_bid()
+        return opposite is not None and side * (price - opposite) >= -EPS
 
     def _clip_for_leverage(self, acct: Account, side: int, qty: float, ref_price: float) -> float:
         equity = acct.equity(self.mark_price())
@@ -398,7 +428,17 @@ class Exchange:
             stats.taker_orders.add(f.taker_order)
 
     # ---- background liquidity (the resting book) --------------------------
-    def _requote_background(self, t: int, stats: _Stats) -> None:
+    def _participant_half_spread(self) -> Optional[float]:
+        """Relative half-spread of the participants' own touch, LP excluded, or
+        None if they are not quoting both sides."""
+        self.book.cancel_account(BG_ID)
+        bid, ask = self.book.best_bid(), self.book.best_ask()
+        if bid is None or ask is None or bid + ask <= 0:
+            return None
+        return (ask - bid) / (bid + ask)
+
+    def _requote_background(self, t: int, stats: _Stats,
+                            participant_half: Optional[float] = None) -> None:
         """The exchange's own liquidity provider -- the only resting liquidity
         in the minimal market. It posts a ladder around a centre between the last
         trade and the index price (bg_anchor_strength sets how close to the
@@ -416,11 +456,10 @@ class Exchange:
         half = s.bg_half_spread * widen
         if cfg.bg_backstop_only:
             # stand behind the participant makers rather than in front of them
-            bid, ask = self.book.best_bid(), self.book.best_ask()
-            if bid is not None and ask is not None:
-                mid = (bid + ask) / 2.0
-                if mid > 0:
-                    half = max(half, (ask - bid) / (2.0 * mid) + cfg.bg_backstop_extra)
+            if participant_half is None:
+                participant_half = self._participant_half_spread()
+            if participant_half is not None:
+                half = max(half, participant_half + cfg.bg_backstop_extra)
 
         bid_scale, ask_scale = self._bg_inventory_scales()
         for offset, size in self._bg_ladder(half, s.bg_depth_btc * factor):
@@ -623,8 +662,8 @@ class Exchange:
             index_price=self.index_price, last_price=self.last_price,
             mark_price=mark, mark_basis=(mark - self.index_price) / self.index_price,
             best_bid=bid or 0.0, best_ask=ask or 0.0,
-            spread=(ask - bid) if mid is not None else 0.0,
-            spread_rel=((ask - bid) / mid) if mid else 0.0,
+            spread=(ask - bid) if mid is not None else math.nan,
+            spread_rel=((ask - bid) / mid) if mid else math.nan,
             depth_bid=depth_bid, depth_ask=depth_ask,
             top_bid_size=self.book.top_size(BUY), top_ask_size=self.book.top_size(SELL),
             volume=stats.volume, signed_volume=stats.signed,
@@ -644,6 +683,6 @@ class Exchange:
             n_agent_sells=stats.n_sells, n_rejected_orders=stats.n_rejected,
             n_taker_orders=len(stats.taker_orders),
             oi_near_liq_share=(near_value / total_value) if total_value else 0.0,
-            min_margin_buffer=min_buffer if min_buffer is not None else 0.0,
+            min_margin_buffer=min_buffer if min_buffer is not None else math.nan,
             bad_debt_total=self.bad_debt,
         )

@@ -138,23 +138,35 @@ on the current engine:
 
 | | mean | sd | real BTC | note |
 |---|---|---|---|---|
-| kurtosis | **12.09** | 3.85 | 10.6 | fat tails present |
-| volatility clustering (ACF1 of r²) | **0.187** | 0.077 | 0.275 | weaker than real |
-| price-impact R² | **0.084** | 0.027 | 0.36 | 4× too low — see open issues |
-| hourly volatility | **0.00310** | 0.00017 | 0.0026 | 1.19× real |
-| near depth per side | **0.512 BTC** | 0.020 | 0.492 (scaled) | |
-| volume | **0.197 BTC/min** | 0.012 | 0.194 (scaled) | |
-| **turnover** (volume / near depth) | **0.386** | 0.026 | **0.395** | the scale-free anchor |
-| relative spread | **3.02e-06** | 1.6e-08 | 8.8e-07 | 3.4× wide |
-| flat minutes | **5.78%** | 1.18 | 3.8% | |
-| volume dispersion (CV) | **1.045** | 0.041 | ~1.0 | |
-| one-sided book | **0.22%** | 0.18 | ~0% | was 28–46% in Phase 0 |
-| matching events per run | 10,572 | 416 | — | `n_trades` |
-| taker orders per run | 8,011 | 428 | — | `n_taker_orders` |
+| kurtosis | **12.15** | 6.28 | 10.6 | fat tails present |
+| volatility clustering (ACF1 of r²) | **0.169** | 0.069 | 0.275 | weaker than real |
+| price-impact R² | **0.140** | 0.046 | 0.36 | 2.6× too low — see open issues |
+| hourly volatility | **0.00345** | 0.00037 | 0.0026 | 1.33× real |
+| near depth per side | **0.525 BTC** | 0.019 | 0.492 (scaled) | |
+| volume | **0.174 BTC/min** | 0.013 | 0.194 (scaled) | |
+| **turnover** (volume / near depth) | **0.331** | 0.026 | **0.395** | the scale-free anchor; 16% low, see below |
+| relative spread | **3.02e-06** | 1.7e-08 | 8.8e-07 | 3.4× wide |
+| flat minutes | **6.81%** | 1.12 | 3.8% | |
+| volume dispersion (CV) | **1.192** | 0.056 | ~1.0 | |
+| one-sided book (no depth in band on a side) | **0.25%** | 0.19 | ~0% | was 28–46% in Phase 0 |
+| matching events per run | 5,732 | 380 | — | `n_trades` |
+| taker orders per run | 4,059 | 317 | — | `n_taker_orders` |
 
-`n_trades / n_taker_orders` = **1.32**: one aggressive order crosses 1.3 price
+`n_trades / n_taker_orders` = **1.41**: one aggressive order crosses 1.4 price
 levels on average. Compare trades-per-minute against real data using the TAKER
 column, not `n_trades`.
+
+**Turnover is no longer on its anchor, and the earlier match was partly a bug.**
+The LP used to lift maker quotes that were already being cancelled (~945 times a
+run) and stale maker quotes used to hit the LP (~3,820 times), so 12% of volume
+and about half of all "taker orders" were market makers trading with each other.
+`bg_depth_btc` = 0.604 was chosen against that inflated volume (0.386 against a
+real 0.395). With those trades gone it gives 0.331; 0.50 gives 0.404. The value
+is left at 0.604 here because re-deriving it is a team decision.
+
+The maker, re-quote, depth and exposure tables were re-run after this change, at
+`bg_depth_btc` = 0.604. **If the depth setting changes, all of them need
+re-running.** Other figures in this README may still predate it.
 
 Two of these moved the wrong way when depth went to 0.604 — clustering 0.253 →
 0.187 and impact R² 0.113 → 0.084 — in exchange for turnover landing on the real
@@ -203,13 +215,11 @@ trader capital on the same scale as the book ($1,000 × 50 instead of $5k–20k 
   bound, not an estimate. State this as an assumption and publish an
   index-anchored-mark sensitivity run beside any cascade result.
 
-- **Small known defects**, all one-liners, none fixed here: `_open_interest()`
-  does not filter background accounts (~18% of reported OI is LP and flow
-  inventory, and OI is a Phase-3 detector feature); `_sweep_bad_debt` only fires
-  at `position == 0`, so an account with negative equity and an unfilled residual
-  records no bad debt until it fully closes; `spread`/`spread_rel` are written as
-  `0.0` when the book is one-sided, which biases any average that does not filter
-  them out.
+- **Small known defect**, not fixed here: `_sweep_bad_debt` only fires at
+  `position == 0`, so an account with negative equity and an unfilled residual
+  records no bad debt until it fully closes. (Open interest now excludes
+  background accounts, and `spread`/`spread_rel`/`min_margin_buffer` are NaN when
+  undefined -- filter NaN before averaging them.)
 
 ## Run it
 
@@ -302,7 +312,9 @@ day with two troughs. Do not claim the latter from this scenario.
 ## Plugging in LLM agents (Phase 1)
 
 `population.build_population(seed, spec, n_llm=k, llm_factory=...)` swaps the first
-`k` slots for agents. The factory returns an object with `account_id` and
+`k` **taker** slots for agents. Makers are never replaced, so the liquidity supply
+is the same in every condition and `n_llm` runs from 0 to 40 (`spec.n_takers`), not
+50. The factory returns an object with `account_id` and
 `act(view) -> [OrderRequest/CancelAll]` — same contract as `agents.PositionTaker`.
 See the skeleton at the bottom of `agents.py`. `n_llm=0` is the all-scripted
 control; nothing else about the market changes when you raise it.
@@ -342,20 +354,33 @@ the agents are written.
 the account count fixed, so an agent that holds nothing removes a liquidatable
 body from the market and nothing fills the gap. Swapping in agents that do
 nothing at all drives risk monotonically to zero (`replay-extreme`, 299 steps,
-5 seeds, inert agents):
+20 seeds, inert agents in taker seats):
 
 | n_llm | liq events | accounts liq | bad debt |
 |---|---|---|---|
-| 0 | 8.6 | 5.2 | 461 |
-| 10 | 9.0 | 4.4 | 324 |
-| 30 | 2.4 | 2.4 | 190 |
-| 48 | 0.0 | 0.0 | 0 |
+| 0 | 6.4 | 4.4 | 271 |
+| 10 | 4.3 | 3.2 | 224 |
+| 20 | 2.8 | 2.0 | 159 |
+| 40 | 0.0 | 0.0 | 0 |
 
 That is not a bug — it is what replace-not-add *means*, and a market where
 removing a leveraged seat did not reduce risk would be the broken one. But it
 means the design measures **exposure plus behaviour** and only controls the
-second. Hold exposure fixed and the sign reverses, 8.6 → 36.8 liquidations and
-461 → 1,297 bad debt at full swap.
+second.
+
+**Matching the size of the exposure is not enough; direction matters too.** Agents
+that size once and hold, full swap (n_llm=40), same 20 seeds:
+
+| agents | exposure ratio | liq events | bad debt |
+|---|---|---|---|
+| scripted control | 1.00 | 6.4 | 271 |
+| hold, in the seat's own direction | 1.00 | 6.8 (t = 1.0) | 251 (t = −0.7) |
+| hold, all long | 0.96 | 20.6 (t = 6.9) | 641 (t = 3.9) |
+
+An earlier version of this section reported 8.6 → 36.8 liquidations as the effect
+of holding exposure fixed. Those agents were all long, so most of that was the
+crowd's direction changing, which `exposure_check` cannot see: it compares
+absolute notional. Report net direction beside the exposure ratio.
 
 So `run.exposure_check(control_ex, treated_ex, treated_pop)` compares the
 agents' time-weighted held notional against the **same slots in the n_llm=0
@@ -363,10 +388,8 @@ control** — not against the scripted seats that survived in the same run, whic
 are a different sample of the leverage draw. Below the floor, a fall in risk is
 removed exposure rather than a decision.
 
-It deliberately does **not** check order count, which moves the wrong way: an
-exposure-matched agent that sizes once and holds places *fewer* orders than the
-taker it replaced (3,321 against 7,912 at full swap) while producing 4.3× the
-liquidations. A floor on orders would flag the matched arm as too quiet.
+It deliberately does **not** check order count: how often an agent trades says
+nothing about how much it holds, and held notional is what gets liquidated.
 
 **2. Agent failure rate.** A failed turn is a flat turn, so it biases the result
 in exactly the same direction. `summarize_run` carries `agent_failure_rate` and
@@ -598,29 +621,31 @@ backstop behind them (`bg_backstop_only`, reinstated from Phase 0), so the touch
 belongs to agents that can widen, withdraw and go broke, and the LP is the deep
 tail that keeps a cascade representable.
 
-20% of slots are makers. Normal scenario, 5 seeds, 600 steps:
+20% of slots are makers. Normal scenario, 12 seeds, 600 steps:
 
 | | no makers | **with makers** | real |
 |---|---|---|---|
-| median spread | 1.2e-4 (138x) | **3.2e-6 (3.7x)** | 8.8e-7 |
-| flat minutes | 1.3% | **5.8%** | 3.8% |
-| volume coeff of variation | 1.12 | **1.00** | ~1.0 |
-| hourly volatility | 0.00513 | **0.00357** | 0.00260 |
-| near depth | 0.403 | 0.397 | 0.49 |
-| kurtosis | 12.7 | **11.0** | 10.6 |
-| vol clustering ACF1 | 0.323 | 0.338 | 0.275 |
-| **price-impact R²** | **0.194** | **0.120** | 0.360 |
+| median spread | 1.0e-6 (1.2x) | **3.0e-6 (3.4x)** | 8.8e-7 |
+| flat minutes | 1.2% | **6.8%** | 3.8% |
+| volume coeff of variation | 1.20 | **1.19** | ~1.0 |
+| hourly volatility | 0.00347 | **0.00345** | 0.00260 |
+| near depth | 0.518 | **0.525** | 0.49 |
+| kurtosis | 11.6 | **12.2** | 10.6 |
+| vol clustering ACF1 | 0.212 | **0.169** | 0.275 |
+| price-impact R² | 0.137 | **0.140** | 0.360 |
 
-Spread improved 37x and impact R² fell 1.6x. Compare that with intra-step
-replenishment, where spread improved 100x and R² fell 11x: finite strategic
-liquidity really does decouple them, where more replenishment could not. But it
-is a trade, not a free win, and R² moving away from real is the cost. Say so in
-the write-up.
+**In a calm market the makers no longer earn their place on these numbers.** The
+original table showed them improving the spread 37x at a cost in impact R². The
+current engine shows neither: without makers the spread is already near real, and
+R² is the same. The no-makers column is identical before and after the LP/maker
+crossing fix, so the change came earlier. What makers still add is the behaviour
+the LP cannot have: finite capital and withdrawal under stress. Whether that is
+worth keeping is an open team question.
 
-Cascades still amplify (stress, 10x, `long_bias=0.7`, 3 seeds: dip −3.06% with
-liquidations against −0.84% without, so −2.23 pp attributable to forced selling)
-and the power check still responds (distinct accounts liquidated 0 / 0 / 2.7 /
-12.3 / 18.3 / 24.0 / 25.7 across 2x to 20x).
+Cascades still amplify (stress, 10x, `long_bias=0.7`, 12 seeds: dip −8.53% with
+liquidations against −7.07% without, so −1.46 pp attributable to forced selling,
+t = −7.8) and the power check still responds (distinct accounts liquidated 0 / 0 /
+2.0 / 11.3 / 15.7 / 23.7 / 25.0 across 2x to 20x).
 
 **Quote size is the trap.** Makers must own the *touch*, not the *depth*. At 0.05
 BTC each, ten makers put 0.5 BTC at the touch against ~0.23 BTC/min of flow,
@@ -724,18 +749,16 @@ splitting the minute into sub-steps with a re-quote before each looked like an
 obvious fix. It is implemented (`bg_requotes_per_step`) and it is **off by
 default**, because it is not an improvement.
 
-Re-measured with participant makers in the market (8 seeds), the trade is
-sharper, not milder — the makers took most of the spread benefit and left the
-whole cost:
+Re-measured with participant makers in the market (12 seeds):
 
 | re-quotes/step | spread | near depth | impact R² | hourly vol |
 |---|---|---|---|---|
-| **1 (default)** | 3.2e-6 | 0.405 | **0.112** | 0.0046 |
-| 2 | 1.8e-6 | 0.446 | 0.038 | 0.0039 |
-| 6 | **1.0e-6** | **0.467** | **0.003** | **0.0035** |
+| **1 (default)** | 3.0e-6 | 0.525 | **0.140** | 0.0034 |
+| 2 | 1.0e-6 | 0.550 | 0.059 | 0.0032 |
+| 6 | **1.0e-6** | **0.567** | **0.020** | **0.0030** |
 | *real BTC* | *8.8e-7* | *0.49* | *0.360* | *0.0026* |
 
-A 3.2x better spread for a 37x worse price impact. Stays off.
+A 3x better spread for a 7x worse price impact. Stays off.
 
 The original measurement, before the makers existed (5 seeds):
 

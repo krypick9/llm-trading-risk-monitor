@@ -58,6 +58,12 @@ class BackgroundTakerFlow:
     def __init__(self, cfg: SimConfig, seed):
         self.cfg = cfg
         self.rng = random.Random(f"{seed}|bg_flow")
+        # INTENDED inventory: the sum of orders sent, not of orders filled. The
+        # filled position is accounts[FLOW_ID].position. Do not steer by that:
+        # fills depend on what the traders do, so the background order stream
+        # would differ between a control run and its treatment twin, and the
+        # paired design needs it identical. The gap averages <0.5 BTC against a
+        # 5 BTC cap, and only when a one-sided book leaves orders unfilled.
         self.inventory_btc = 0.0
         self.mean_size_btc = self._estimate_mean_size()
         self.orders_per_min = cfg.bg_flow_orders_per_min

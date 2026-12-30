@@ -42,8 +42,12 @@ class SimConfig:
     initial_collateral: float = 1000.0
 
     # ---- fees (plausible perp rates) -------------------------------------
+    # maker_fee = 0 is a MODELLING CHOICE (a market-maker tier), not a bug fix.
+    # The makers' old losses came mostly from trading against the LP and paying
+    # the TAKER fee. With that gone, mean maker PnL over 600 calm steps is +$4.5
+    # at 0 bps and -$2.0 at 1.5 bps, and prices are identical either way.
     taker_fee: float = 0.00045
-    maker_fee: float = 0.00015
+    maker_fee: float = 0.0
 
     # ---- funding (perpetual-futures cash transfer between longs and shorts) --
     # Restored after review. Funding is what drains a crowded side's collateral
